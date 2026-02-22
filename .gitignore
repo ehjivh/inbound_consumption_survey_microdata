@@ -1,0 +1,42 @@
+# =========================
+# Data & Outputs
+# =========================
+# 生データ、中間データ、処理済みデータはすべて除外
+data/raw/
+data/interim/
+data/processed/
+
+# 分析結果の出力ファイル（必要に応じて解除）
+output/
+*.csv
+*.xlsx
+*.parquet
+*.json
+
+# ただし、メタデータなどの設定用JSONはトラッキング対象とする場合は以下を記述
+# !data/metadata/inbound_survey_metadata.json
+
+# =========================
+# Python & Environment
+# =========================
+# バイトコード
+__pycache__/
+*.py[cod]
+*$py.class
+
+# 仮想環境
+.venv/
+venv/
+env/
+
+# Jupyter Notebookのチェックポイント
+.ipynb_checkpoints/
+
+# =========================
+# Secrets & Configs
+# =========================
+# Streamlitのシークレット情報
+.streamlit/secrets.toml
+
+# 環境変数
+.env
