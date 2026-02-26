@@ -39,6 +39,7 @@ SPENDING_COLS = {
 }
 
 # 泉州地域に該当する訪問地コード（places.json より）
+# ※ 関西空港（2790005）は除外：空港通過のみでは泉州訪問とみなさない
 SENSHU_PLACE_CODES: set[str] = {
     # 市区町村コード
     "2710002",  # 堺市
@@ -54,12 +55,11 @@ SENSHU_PLACE_CODES: set[str] = {
     "2710038",  # 熊取町
     "2710039",  # 田尻町
     "2710040",  # 岬町
-    # 観光地・スポットコード
+    # 観光地・スポットコード（関西空港を除く泉州エリア）
     "2780002",  # 堺
     "2780007",  # 泉佐野
     "2780008",  # りんくうタウン
     "2790003",  # 堺泉北港
-    "2790005",  # 関西空港
 }
 
 # D1_*_code 列名（訪問地コード）のテンプレート
@@ -179,18 +179,34 @@ class InboundDataProcessor:
 
         # ── 関西空港利用フラグ ──────────────────────────
         if "FS1" in df.columns:
-            derived["is_kix"] = df["FS1"].astype(str).str.contains(
+            is_kix = df["FS1"].astype(str).str.contains(
                 "KIX|関西", na=False, case=False
             ).astype("boolean")
+            derived["is_kix"] = is_kix
+        else:
+            is_kix = pd.array([False] * len(df), dtype="boolean")
 
         # ── 大阪府訪問フラグ ────────────────────────────
+        # 定義: 関西空港（KIX）利用者 OR 大阪府を訪問・滞在した旅行者
         if "D1_pref_27" in df.columns:
-            derived["visited_osaka"] = (
+            visited_osaka_pref = (
                 pd.to_numeric(df["D1_pref_27"], errors="coerce") == 1
-            ).astype("boolean")
+            )
+        else:
+            visited_osaka_pref = pd.Series([False] * len(df), index=df.index)
+        derived["visited_osaka"] = (
+            pd.array(is_kix, dtype="boolean") | visited_osaka_pref.fillna(False).astype("boolean")
+        ).astype("boolean")
 
         # ── 泉州地域訪問フラグ ──────────────────────────
+        # 定義: 関西空港のみ利用者を除き、泉州エリア（市町村・観光地）を訪問・滞在した旅行者
         derived["visited_senshu"] = self._detect_senshu_visit(df)
+
+        # ── KIX のみ利用（泉州未訪問）フラグ ───────────
+        senshu_flags = derived["visited_senshu"]
+        derived["kix_only_no_senshu"] = (
+            pd.array(is_kix, dtype="boolean") & ~pd.array(senshu_flags, dtype="boolean")
+        ).astype("boolean")
 
         # ── 費目列を数値化 ──────────────────────────────
         for col in SPENDING_COLS:

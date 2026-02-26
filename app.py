@@ -26,19 +26,25 @@ if str(SRC_DIR) not in sys.path:
 from analyzer import (
     filter_df,
     get_nationality_options,
+    get_segment_counts,
     plot_nights_distribution,
     plot_senshu_nights,
     plot_spending_bar,
     summary_stats,
-    # ── 新機能 ──
+    # ── 比較分析 ──
     plot_region_comparison_spending,
     plot_region_comparison_nights,
     plot_region_comparison_stats,
+    # ── KIX利用者 訪問先・出発地 ──
     plot_destinations_by_pref,
     plot_destinations_top_cities,
     plot_origin_countries,
     plot_origin_countries_pie,
+    # ── 泉州地域訪問者 訪問先・出発地 ──
+    plot_senshu_destinations_by_pref,
+    plot_senshu_destinations_top_cities,
     plot_senshu_origin_countries,
+    plot_senshu_origin_countries_bar,
 )
 from preprocessor import InboundDataProcessor
 
@@ -85,7 +91,8 @@ def main() -> None:
     st.title("✈️ インバウンド消費動向ダッシュボード")
     st.caption(
         "出典：訪日外国人消費動向調査 個票データ　|　"
-        "分析対象：関西空港（KIX）・大阪泉州地域"
+        "分析対象：関西空港（KIX）・大阪府・泉州地域　|　"
+        "[📖 定義・解説はこちら](1_📖_定義・解説)"
     )
 
     # ── データ読み込み ────────────────────────────────────────
@@ -160,11 +167,15 @@ def main() -> None:
         kix_only=kix_only,
     )
 
-    # ── メトリクスカード ──────────────────────────────────────
-    stats = summary_stats(df)
-    metrics_cols = st.columns(len(stats))
-    for col_ui, (label, value) in zip(metrics_cols, stats.items()):
-        col_ui.metric(label, f"{value:,}")
+    # ── メトリクスカード（定義統一後） ──────────────────────────
+    seg_counts = get_segment_counts(df)
+    mc1, mc2, mc3, mc4 = st.columns(4)
+    mc1.metric("総サンプル数",        f"{seg_counts['全サンプル']:,}")
+    mc2.metric("✈️ KIX利用者",         f"{seg_counts['KIX利用者']:,}")
+    mc3.metric("🏙️ 大阪府訪問者",      f"{seg_counts['大阪府訪問者']:,}",
+               help="定義: KIX利用者 または 大阪府訪問・滞在（D1_pref_27=1）")
+    mc4.metric("🌿 泉州地域訪問者",    f"{seg_counts['泉州地域訪問者']:,}",
+               help="定義: KIX通過のみを除き、泉州エリア（市町村・観光スポット）へ実際に立ち寄った旅行者")
 
     st.divider()
 
@@ -191,38 +202,42 @@ def main() -> None:
 
     st.divider()
 
-    # ── グラフ 2：大阪府内・泉州地域での滞在泊数分布 ───────────
-    st.subheader("🌃 関西空港利用者の 大阪府内（特に泉州地域）滞在泊数分布")
+    # ── グラフ 2：大阪府・泉州地域での滞在泊数分布 ─────────────
+    st.subheader("🌃 大阪府・泉州地域での滞在泊数分布")
 
-    tab1, tab2 = st.tabs(["大阪府訪問者（KIX 経由）", "泉州地域訪問者（KIX 経由）"])
+    tab1, tab2 = st.tabs([
+        "🏙️ 大阪府訪問者（KIX利用者 OR 大阪府訪問・滞在）",
+        "🌿 泉州地域訪問者（KIX通過のみ除外・泉州エリア立ち寄り）",
+    ])
 
     with tab1:
         fig_osaka = plot_nights_distribution(
             df,
-            filter_kix=True,
+            filter_kix=False,
             filter_osaka=True,
-            title="関西空港利用者・大阪府訪問者の滞在泊数分布",
+            title="大阪府訪問者の滞在泊数分布（定義: KIX利用 OR 大阪府訪問・滞在）",
         )
         st.plotly_chart(fig_osaka, use_container_width=True)
-        n_osaka = int(df.get("visited_osaka", pd.Series(dtype=bool)).sum()) if "visited_osaka" in df.columns else "不明"
-        st.caption(f"対象: 関西空港利用×大阪府訪問者  N = {n_osaka}")
+        n_osaka = int(df["visited_osaka"].sum()) if "visited_osaka" in df.columns else "不明"
+        st.caption(f"対象: 大阪府訪問者（KIX利用者を含む）  N = {n_osaka:,}")
 
     with tab2:
         fig_senshu = plot_senshu_nights(df)
         st.plotly_chart(fig_senshu, use_container_width=True)
-        n_senshu = int(df.get("visited_senshu", pd.Series(dtype=bool)).sum()) if "visited_senshu" in df.columns else "不明"
+        n_senshu = int(df["visited_senshu"].sum()) if "visited_senshu" in df.columns else "不明"
         st.caption(
-            f"泉州地域: 堺市・岸和田市・泉大津市・貝塚市・泉佐野市・和泉市・"
-            f"泉南市等  N = {n_senshu}"
+            f"泉州地域（定義: 堺市・岸和田市・泉大津市・貝塚市・泉佐野市・和泉市・"
+            f"泉南市等に立ち寄り・宿泊、関西空港のみ除外）  N = {n_senshu:,}"
         )
 
     st.divider()
 
-    # ── グラフ 3：泉州地域 vs 他地域 比較 ─────────────────────
-    st.subheader("🔍 泉州地域 vs 大阪府 vs KIX全体 比較分析")
+    # ── グラフ 3：泉州地域 vs 大阪府 vs KIX全体 比較 ───────────
+    st.subheader("🔍 地域別比較分析（泉州地域 / 大阪府（泉州除く） / KIX全体）")
     st.caption(
-        "関西空港（KIX）利用者を「泉州地域訪問者」「大阪府訪問者（泉州除く）」"
-        "「KIX利用者全体」の3グループに分けて比較します。"
+        "**大阪府訪問者** = KIX利用者 + 大阪府訪問・滞在者  |  "
+        "**泉州地域訪問者** = 泉州エリア（市町村・観光スポット）に立ち寄り・宿泊  |  "
+        "**大阪府（泉州除く）** = 大阪府訪問者から泉州地域訪問者を除いたグループ"
     )
 
     # サマリ統計テーブル
@@ -266,10 +281,9 @@ def main() -> None:
     st.subheader("🌏 KIX利用者はどこから来たか？（国籍・出発国分析）")
     st.caption("関西空港を利用した旅行者の国籍・居住地域を分析します。")
 
-    orig_tab1, orig_tab2, orig_tab3 = st.tabs([
+    orig_tab1, orig_tab2 = st.tabs([
         "📊 KIX全体（棒グラフ）",
         "🥧 KIX全体（円グラフ）",
-        "🥧 泉州地域訪問者（円グラフ）",
     ])
 
     with orig_tab1:
@@ -281,9 +295,58 @@ def main() -> None:
         fig_orig_pie = plot_origin_countries_pie(df, top_n=10)
         st.plotly_chart(fig_orig_pie, use_container_width=True)
 
-    with orig_tab3:
-        fig_senshu_pie = plot_senshu_origin_countries(df)
-        st.plotly_chart(fig_senshu_pie, use_container_width=True)
+    st.divider()
+
+    # ── グラフ 6：泉州地域訪問者の行動分析 ────────────────────
+    st.subheader("🌿 泉州地域訪問者はどこへ行き、どこから来たか？")
+    n_senshu_kix = 0
+    if "visited_senshu" in df.columns and "is_kix" in df.columns:
+        n_senshu_kix = int(
+            (df["visited_senshu"].fillna(False) & df["is_kix"].fillna(False)).sum()
+        )
+    st.caption(
+        f"関西空港（KIX）を利用し、かつ泉州エリア（市町村・観光スポット）に立ち寄った旅行者を対象とします。"
+        f"  N = **{n_senshu_kix:,}** 人"
+    )
+
+    senshu_analysis_tab1, senshu_analysis_tab2 = st.tabs([
+        "🗾 どこへ行ったか（訪問先）",
+        "🌏 どこから来たか（出発国）",
+    ])
+
+    with senshu_analysis_tab1:
+        s_dest_subtab1, s_dest_subtab2 = st.tabs(["🏯 都道府県別", "🏙️ 都市・スポット別"])
+
+        with s_dest_subtab1:
+            top_n_s_pref = st.slider(
+                "表示する都道府県数", min_value=5, max_value=47, value=20, key="top_s_pref"
+            )
+            fig_s_pref = plot_senshu_destinations_by_pref(df, top_n=top_n_s_pref)
+            st.plotly_chart(fig_s_pref, use_container_width=True)
+            st.caption("※ 大阪府（泉州）は定義上必ず上位に入ります。他府県との周遊パターンを確認してください。")
+
+        with s_dest_subtab2:
+            top_n_s_city = st.slider(
+                "表示する都市・スポット数", min_value=5, max_value=50, value=20, key="top_s_city"
+            )
+            fig_s_city = plot_senshu_destinations_top_cities(
+                df, places_data=places_data, top_n=top_n_s_city
+            )
+            st.plotly_chart(fig_s_city, use_container_width=True)
+
+    with senshu_analysis_tab2:
+        s_orig_subtab1, s_orig_subtab2 = st.tabs(["📊 棒グラフ", "🥧 円グラフ"])
+
+        with s_orig_subtab1:
+            top_n_s_nat = st.slider(
+                "表示する国・地域数", min_value=5, max_value=21, value=15, key="top_s_nat"
+            )
+            fig_s_bar = plot_senshu_origin_countries_bar(df, top_n=top_n_s_nat)
+            st.plotly_chart(fig_s_bar, use_container_width=True)
+
+        with s_orig_subtab2:
+            fig_s_pie = plot_senshu_origin_countries(df)
+            st.plotly_chart(fig_s_pie, use_container_width=True)
 
     st.divider()
 

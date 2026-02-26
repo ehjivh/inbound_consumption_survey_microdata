@@ -360,22 +360,26 @@ def get_nationality_options(df: pd.DataFrame) -> list[str]:
 
 def _build_region_segments(df: pd.DataFrame) -> dict[str, pd.DataFrame]:
     """
-    泉州 / 大阪（泉州除く） / KIX全体 の 3 セグメントを返す。
-    """
-    kix_df    = get_kix_visitors(df)
-    senshu_df = get_senshu_visitors(kix_df)
+    統一定義に基づく 3 セグメントを返す。
 
-    # 大阪府訪問者のうち泉州を除く
-    osaka_all = get_osaka_visitors(kix_df)
-    if "visited_senshu" in osaka_all.columns:
-        osaka_only = osaka_all[~osaka_all["visited_senshu"].fillna(False)]
-    else:
-        osaka_only = osaka_all
+    - 泉州地域訪問者     : visited_senshu == True
+    - 大阪府訪問者（泉州除く）: visited_osaka == True AND visited_senshu != True
+      ※ 新定義で visited_osaka = is_kix OR D1_pref_27==1 のため、
+        KIX通過のみの旅行者もここに含まれる
+    - KIX利用者全体      : is_kix == True
+    """
+    senshu_df = get_senshu_visitors(df)
+    osaka_df  = get_osaka_visitors(df)
+    osaka_only = (
+        osaka_df[~osaka_df["visited_senshu"].fillna(False)]
+        if "visited_senshu" in osaka_df.columns else osaka_df
+    )
+    kix_df = get_kix_visitors(df)
 
     return {
-        "泉州地域訪問者":       senshu_df,
+        "泉州地域訪問者":          senshu_df,
         "大阪府訪問者（泉州除く）": osaka_only,
-        "KIX利用者全体":         kix_df,
+        "KIX利用者全体":            kix_df,
     }
 
 
@@ -745,8 +749,693 @@ def plot_senshu_origin_countries(df: pd.DataFrame) -> Figure:
     )
     fig.update_traces(textposition="inside", textinfo="percent+label")
     fig.update_layout(
-
         legend_title="国籍・地域",
         height=480,
     )
     return fig
+
+
+def plot_senshu_origin_countries_bar(df: pd.DataFrame, top_n: int = 15) -> Figure:
+    """
+    泉州地域訪問者（KIX経由）の国籍別人数を棒グラフで表示。
+    """
+    kix_df    = get_kix_visitors(df)
+    senshu_df = get_senshu_visitors(kix_df)
+    nat_col   = _find_nationality_col(senshu_df)
+
+    if nat_col is None or senshu_df.empty:
+        fig = go.Figure()
+        fig.update_layout(title="泉州訪問者の国籍データがありません")
+        return fig
+
+    nat_counts = (
+        senshu_df[nat_col]
+        .dropna()
+        .value_counts()
+        .head(top_n)
+        .reset_index()
+    )
+    nat_counts.columns = ["国籍・地域", "人数"]
+
+    fig = px.bar(
+        nat_counts,
+        x="人数",
+        y="国籍・地域",
+        orientation="h",
+        color="人数",
+        color_continuous_scale="Greens",
+        title=f"泉州地域訪問者（KIX経由）の出発国・地域別人数（上位 {top_n}）",
+        template="plotly_white",
+    )
+    fig.update_layout(
+        yaxis={"categoryorder": "total ascending"},
+        xaxis_tickformat=",",
+        coloraxis_showscale=False,
+        height=max(400, top_n * 22),
+    )
+    return fig
+
+
+# ─────────────────────────────────────────────────────────────
+# 泉州地域訪問者の訪問先分析
+# ─────────────────────────────────────────────────────────────
+
+def plot_senshu_destinations_by_pref(df: pd.DataFrame, top_n: int = 20) -> Figure:
+    """
+    泉州地域訪問者が訪問した都道府県の人数をランキング棒グラフで表示。
+    泉州イコール大阪府は常に含まれるため緑でハイライト。
+    """
+    kix_df    = get_kix_visitors(df)
+    senshu_df = get_senshu_visitors(kix_df)
+
+    if senshu_df.empty:
+        fig = go.Figure()
+        fig.update_layout(title="泉州地域訪問者データがありません")
+        return fig
+
+    counts: list[dict] = []
+    for pref_id, pref_name in PREF_NAMES.items():
+        col = f"D1_pref_{pref_id}"
+        if col in senshu_df.columns:
+            n = int((pd.to_numeric(senshu_df[col], errors="coerce") == 1).sum())
+            counts.append({"都道府県": pref_name, "訪問者数": n})
+
+    if not counts:
+        fig = go.Figure()
+        fig.update_layout(title="訪問地データ（D1_pref_*）が見つかりません")
+        return fig
+
+    pref_df = (
+        pd.DataFrame(counts)
+        .query("訪問者数 > 0")
+        .sort_values("訪問者数", ascending=False)
+        .head(top_n)
+    )
+    pref_df["色"] = pref_df["都道府県"].apply(
+        lambda x: "泉州（大阪府）" if x == "大阪" else "その他都道府県"
+    )
+
+    fig = px.bar(
+        pref_df,
+        x="訪問者数",
+        y="都道府県",
+        orientation="h",
+        color="色",
+        color_discrete_map={"泉州（大阪府）": "#16A34A", "その他都道府県": "#7C3AED"},
+        title=f"泉州地域訪問者の都道府県別訪問分布（上位 {top_n} 都道府県）",
+        labels={"訪問者数": "訪問ユニーク人数"},
+        template="plotly_white",
+    )
+    fig.update_layout(
+        yaxis={"categoryorder": "total ascending"},
+        xaxis_tickformat=",",
+        legend_title="地域",
+        height=max(400, top_n * 22),
+    )
+    return fig
+
+
+def plot_senshu_destinations_top_cities(
+    df: pd.DataFrame,
+    places_data: dict | None = None,
+    top_n: int = 20,
+) -> Figure:
+    """
+    泉州地域訪問者の訪問都市・スポットランキングを棒グラフで表示。
+    泉州エリアのスポットは緑でハイライト。
+    """
+    from preprocessor import D1_CODE_COLS
+
+    kix_df    = get_kix_visitors(df)
+    senshu_df = get_senshu_visitors(kix_df)
+
+    if senshu_df.empty:
+        fig = go.Figure()
+        fig.update_layout(title="泉州地域訪問者データがありません")
+        return fig
+
+    existing_code_cols = [c for c in D1_CODE_COLS if c in senshu_df.columns]
+    if not existing_code_cols:
+        fig = go.Figure()
+        fig.update_layout(title="訪問地コード列（D1_*_code）が見つかりません")
+        return fig
+
+    all_codes = pd.concat(
+        [senshu_df[col].dropna().astype(str).str.strip() for col in existing_code_cols],
+        ignore_index=True,
+    )
+    all_codes = all_codes[all_codes.str.len() > 0]
+
+    if places_data:
+        all_labels = all_codes.map(lambda c: places_data.get(c, {}).get("name", c))
+    else:
+        all_labels = all_codes
+
+    city_counts = (
+        all_labels.value_counts()
+        .head(top_n)
+        .reset_index()
+    )
+    city_counts.columns = ["都市・スポット", "訪問回数（延べ）"]
+
+    SENSHU_NAMES = {
+        "堺", "堺市", "岸和田", "岸和田市", "泉大津", "泉大津市",
+        "貝塚", "貝塚市", "泉佐野", "泉佐野市", "和泉", "和泉市",
+        "高石", "高石市", "泉南", "泉南市", "阪南", "阪南市",
+        "忠岡", "熊取", "田尻", "岬", "りんくうタウン", "堺泉北港",
+    }
+    city_counts["色"] = city_counts["都市・スポット"].apply(
+        lambda x: "泉州エリア" if any(s in x for s in SENSHU_NAMES) else "その他"
+    )
+
+    fig = px.bar(
+        city_counts,
+        x="訪問回数（延べ）",
+        y="都市・スポット",
+        orientation="h",
+        color="色",
+        color_discrete_map={"泉州エリア": "#16A34A", "その他": "#7C3AED"},
+        title=f"泉州地域訪問者の訪問都市・スポットランキング（上位 {top_n}）",
+        template="plotly_white",
+    )
+    fig.update_layout(
+        yaxis={"categoryorder": "total ascending"},
+        xaxis_tickformat=",",
+        legend_title="エリア区分",
+        height=max(400, top_n * 22),
+    )
+    return fig
+
+
+# ─────────────────────────────────────────────────────────────
+# 定義統一後のセグメント集計ヘルパー
+# ─────────────────────────────────────────────────────────────
+
+def get_segment_counts(df: pd.DataFrame) -> dict[str, int]:
+    """
+    統一定義に基づく各セグメントの人数を返す。
+    - KIX利用者: is_kix == True
+    - 大阪府訪問者: visited_osaka == True (KIX利用 OR 大阪府訪問・滞在)
+    - 泉州地域訪問者: visited_senshu == True (KIX通過のみは除外)
+    """
+    return {
+        "全サンプル":      len(df),
+        "KIX利用者":       int(df["is_kix"].sum())        if "is_kix"          in df.columns else 0,
+        "大阪府訪問者":    int(df["visited_osaka"].sum())  if "visited_osaka"   in df.columns else 0,
+        "泉州地域訪問者":  int(df["visited_senshu"].sum()) if "visited_senshu"  in df.columns else 0,
+    }
+
+
+# ─────────────────────────────────────────────────────────────
+# 泉州地域訪問者の旅行者属性分析
+# ─────────────────────────────────────────────────────────────
+
+def _get_senshu_df(df: pd.DataFrame) -> pd.DataFrame:
+    """泉州地域訪問者（KIX経由）のDFを返す内部ヘルパー。"""
+    return get_senshu_visitors(get_kix_visitors(df))
+
+
+def plot_senshu_attr_nationality(df: pd.DataFrame) -> Figure:
+    """泉州地域訪問者の国籍別人数（棒グラフ）とKIX全体の比率比較。"""
+    senshu_df = _get_senshu_df(df)
+    kix_df    = get_kix_visitors(df)
+    nat_col   = _find_nationality_col(senshu_df)
+
+    if nat_col is None or senshu_df.empty:
+        fig = go.Figure()
+        fig.update_layout(title="国籍データがありません")
+        return fig
+
+    def _pct(d: pd.DataFrame) -> pd.Series:
+        c = d[nat_col].dropna().value_counts()
+        return (c / c.sum() * 100).rename("割合（%）")
+
+    s_pct = _pct(senshu_df).rename("泉州地域訪問者")
+    k_pct = _pct(kix_df).rename("KIX利用者全体")
+    cmp = pd.concat([s_pct, k_pct], axis=1).fillna(0).reset_index()
+    cmp.columns = ["国籍・地域", "泉州地域訪問者", "KIX利用者全体"]
+    cmp = cmp.sort_values("泉州地域訪問者", ascending=False).head(15)
+    cmp_long = cmp.melt(id_vars="国籍・地域", var_name="区分", value_name="割合（%）")
+
+    fig = px.bar(
+        cmp_long,
+        x="国籍・地域",
+        y="割合（%）",
+        color="区分",
+        barmode="group",
+        color_discrete_map={"泉州地域訪問者": "#16A34A", "KIX利用者全体": "#94A3B8"},
+        title="国籍別比率比較：泉州地域訪問者 vs KIX利用者全体",
+        template="plotly_white",
+    )
+    fig.update_layout(
+        xaxis_title=None,
+        yaxis_title="割合（%）",
+        legend_title="区分",
+        height=480,
+        yaxis_ticksuffix="%",
+    )
+    return fig
+
+
+def plot_senshu_attr_age_gender(df: pd.DataFrame) -> Figure:
+    """泉州地域訪問者の性別×年齢層 構成（積み上げ棒グラフ）。"""
+    senshu_df = _get_senshu_df(df)
+
+    age_col    = "B3_2" if "B3_2" in senshu_df.columns else None
+    gender_col = "B3_1" if "B3_1" in senshu_df.columns else None
+
+    if age_col is None or gender_col is None or senshu_df.empty:
+        fig = go.Figure()
+        fig.update_layout(title="性別・年齢データがありません（B3_1/B3_2 列が必要）")
+        return fig
+
+    ct = (
+        senshu_df.dropna(subset=[age_col, gender_col])
+        .groupby([age_col, gender_col])
+        .size()
+        .reset_index(name="人数")
+    )
+
+    fig = px.bar(
+        ct,
+        x=age_col,
+        y="人数",
+        color=gender_col,
+        barmode="stack",
+        title="泉州地域訪問者の年齢層・性別分布",
+        labels={age_col: "年齢区分", gender_col: "性別"},
+        template="plotly_white",
+        color_discrete_sequence=["#2563EB", "#EC4899"],
+    )
+    fig.update_layout(
+        xaxis_title="年齢区分",
+        yaxis_title="人数",
+        legend_title="性別",
+        height=420,
+    )
+    return fig
+
+
+def plot_senshu_attr_purpose(df: pd.DataFrame) -> Figure:
+    """泉州地域訪問者の来訪目的とKIX全体の比較（横棒グラフ）。"""
+    senshu_df = _get_senshu_df(df)
+    kix_df    = get_kix_visitors(df)
+    col       = "C4"
+
+    if col not in senshu_df.columns or senshu_df.empty:
+        fig = go.Figure()
+        fig.update_layout(title="来訪目的データがありません（C4 列が必要）")
+        return fig
+
+    def _pct(d: pd.DataFrame) -> pd.Series:
+        c = d[col].dropna().value_counts()
+        return (c / c.sum() * 100).round(1)
+
+    s_pct = _pct(senshu_df).rename("泉州地域訪問者")
+    k_pct = _pct(kix_df).rename("KIX利用者全体")
+    cmp   = pd.concat([s_pct, k_pct], axis=1).fillna(0).reset_index()
+    cmp.columns = ["来訪目的", "泉州地域訪問者", "KIX利用者全体"]
+    cmp   = cmp.sort_values("泉州地域訪問者", ascending=False).head(10)
+    long  = cmp.melt(id_vars="来訪目的", var_name="区分", value_name="割合（%）")
+
+    fig = px.bar(
+        long,
+        x="割合（%）",
+        y="来訪目的",
+        color="区分",
+        barmode="group",
+        orientation="h",
+        color_discrete_map={"泉州地域訪問者": "#16A34A", "KIX利用者全体": "#94A3B8"},
+        title="来訪目的比率比較：泉州地域訪問者 vs KIX利用者全体",
+        template="plotly_white",
+    )
+    fig.update_layout(
+        yaxis={"categoryorder": "total ascending"},
+        xaxis_ticksuffix="%",
+        legend_title="区分",
+        height=460,
+    )
+    return fig
+
+
+def plot_senshu_attr_companion(df: pd.DataFrame) -> Figure:
+    """泉州地域訪問者の同行者構成（ドーナツグラフ）。"""
+    senshu_df = _get_senshu_df(df)
+    col = "C1"
+
+    if col not in senshu_df.columns or senshu_df.empty:
+        fig = go.Figure()
+        fig.update_layout(title="同行者データがありません（C1 列が必要）")
+        return fig
+
+    counts = senshu_df[col].dropna().value_counts()
+    fig = px.pie(
+        names=counts.index,
+        values=counts.values,
+        title="泉州地域訪問者の同行者タイプ",
+        hole=0.4,
+        template="plotly_white",
+        color_discrete_sequence=px.colors.qualitative.Set2,
+    )
+    fig.update_traces(textposition="inside", textinfo="percent+label")
+    fig.update_layout(height=420, legend_title="同行者タイプ")
+    return fig
+
+
+def plot_senshu_attr_repeat(df: pd.DataFrame) -> Figure:
+    """泉州地域訪問者の来訪回数（リピーター分析）とKIX全体の比較。"""
+    senshu_df = _get_senshu_df(df)
+    kix_df    = get_kix_visitors(df)
+    col       = "C2"
+
+    if col not in senshu_df.columns or senshu_df.empty:
+        fig = go.Figure()
+        fig.update_layout(title="来訪回数データがありません（C2 列が必要）")
+        return fig
+
+    def _pct(d: pd.DataFrame) -> pd.Series:
+        c = d[col].dropna().value_counts()
+        return (c / c.sum() * 100).round(1)
+
+    s_pct = _pct(senshu_df).rename("泉州地域訪問者")
+    k_pct = _pct(kix_df).rename("KIX利用者全体")
+    cmp   = pd.concat([s_pct, k_pct], axis=1).fillna(0).reset_index()
+    cmp.columns = ["日本来訪回数", "泉州地域訪問者", "KIX利用者全体"]
+    long = cmp.melt(id_vars="日本来訪回数", var_name="区分", value_name="割合（%）")
+
+    fig = px.bar(
+        long,
+        x="日本来訪回数",
+        y="割合（%）",
+        color="区分",
+        barmode="group",
+        color_discrete_map={"泉州地域訪問者": "#16A34A", "KIX利用者全体": "#94A3B8"},
+        title="日本来訪回数比較：泉州地域訪問者 vs KIX利用者全体",
+        template="plotly_white",
+    )
+    fig.update_layout(
+        xaxis_title="日本来訪回数",
+        yaxis_title="割合（%）",
+        yaxis_ticksuffix="%",
+        legend_title="区分",
+        height=420,
+    )
+    return fig
+
+
+# ─────────────────────────────────────────────────────────────
+# 泉州地域訪問者の消費詳細比較
+# ─────────────────────────────────────────────────────────────
+
+def plot_senshu_spending_vs_osaka(df: pd.DataFrame) -> Figure:
+    """
+    泉州地域訪問者 / 大阪府訪問者（泉州除く）/ KIX全体 の
+    費目別平均消費額をグループ棒グラフで比較。
+    """
+    kix_df    = get_kix_visitors(df)
+    senshu_df = get_senshu_visitors(kix_df)
+    osaka_df  = get_osaka_visitors(kix_df)
+    osaka_only = (
+        osaka_df[~osaka_df["visited_senshu"].fillna(False)]
+        if "visited_senshu" in osaka_df.columns else osaka_df
+    )
+
+    existing_spend = [c for c in SPENDING_COLS if c in df.columns]
+    if not existing_spend:
+        fig = go.Figure()
+        fig.update_layout(title="消費額データがありません")
+        return fig
+
+    rows: list[dict] = []
+    for seg_label, seg_df in [
+        ("泉州地域訪問者", senshu_df),
+        ("大阪府訪問者（泉州除く）", osaka_only),
+        ("KIX利用者全体", kix_df),
+    ]:
+        if seg_df.empty:
+            continue
+        for col in existing_spend:
+            rows.append({
+                "区分":       seg_label,
+                "費目":       SPENDING_COLS[col],
+                "平均消費額（円）": seg_df[col].mean(skipna=True),
+            })
+
+    if not rows:
+        fig = go.Figure()
+        fig.update_layout(title="対象データがありません")
+        return fig
+
+    plot_df = pd.DataFrame(rows)
+    plot_df["費目"] = pd.Categorical(plot_df["費目"], categories=SPENDING_ORDER, ordered=True)
+
+    fig = px.bar(
+        plot_df,
+        x="費目",
+        y="平均消費額（円）",
+        color="区分",
+        barmode="group",
+        category_orders={"費目": SPENDING_ORDER},
+        color_discrete_map={
+            "泉州地域訪問者":      "#16A34A",
+            "大阪府訪問者（泉州除く）": "#2563EB",
+            "KIX利用者全体":       "#94A3B8",
+        },
+        title="費目別平均消費額比較（泉州 / 大阪（泉州除く） / KIX全体）",
+        template="plotly_white",
+    )
+    fig.update_layout(
+        xaxis_title=None,
+        yaxis_tickformat=",",
+        legend_title="区分",
+        height=500,
+    )
+    return fig
+
+
+def compute_spending_summary_table(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    泉州 / 大阪（泉州除く）/ KIX全体 の費目別平均消費額をテーブルで返す。
+    """
+    kix_df    = get_kix_visitors(df)
+    senshu_df = get_senshu_visitors(kix_df)
+    osaka_df  = get_osaka_visitors(kix_df)
+    osaka_only = (
+        osaka_df[~osaka_df["visited_senshu"].fillna(False)]
+        if "visited_senshu" in osaka_df.columns else osaka_df
+    )
+
+    existing_spend = [c for c in SPENDING_COLS if c in df.columns]
+    if not existing_spend:
+        return pd.DataFrame()
+
+    rows = []
+    for seg_label, seg_df in [
+        ("泉州地域訪問者", senshu_df),
+        ("大阪府訪問者（泉州除く）", osaka_only),
+        ("KIX利用者全体", kix_df),
+    ]:
+        row: dict = {"区分": seg_label, "N": len(seg_df)}
+        for col in existing_spend:
+            mean_val = seg_df[col].mean(skipna=True) if not seg_df.empty else float("nan")
+            row[SPENDING_COLS[col]] = int(mean_val) if not pd.isna(mean_val) else 0
+        total = seg_df[existing_spend].sum(axis=1, min_count=1).mean() if not seg_df.empty else float("nan")
+        row["合計（平均）"] = int(total) if not pd.isna(total) else 0
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
+# ─────────────────────────────────────────────────────────────
+# 泉州地域訪問者の旅程分析（前後の行動）
+# ─────────────────────────────────────────────────────────────
+
+def _get_itinerary_cols(df: pd.DataFrame) -> list[str]:
+    """D1_入国 → D1_1 ～ D1_13 → D1_出国 のコード列リストを返す。"""
+    from preprocessor import D1_CODE_COLS
+    return [c for c in D1_CODE_COLS if c in df.columns]
+
+
+def _resolve_place_name(code: str, places_data: dict) -> str:
+    """places.json のコードを地名に変換する。変換不能なら元コードを返す。"""
+    if not code or code in ("nan", "None", ""):
+        return ""
+    return places_data.get(code, {}).get("name", code) if places_data else code
+
+
+def plot_senshu_before_after(
+    df: pd.DataFrame,
+    direction: str = "after",
+    places_data: dict | None = None,
+    top_n: int = 15,
+) -> Figure:
+    """
+    泉州地域訪問者の旅程における、泉州の「直前」または「直後」の訪問地ランキング。
+
+    Parameters
+    ----------
+    direction : "before" | "after"
+        "before" → 泉州訪問の直前に訪れた場所
+        "after"  → 泉州訪問の直後に訪れた場所
+    """
+    from preprocessor import SENSHU_PLACE_CODES, D1_CODE_COLS
+
+    senshu_df   = _get_senshu_df(df)
+    itin_cols   = _get_itinerary_cols(senshu_df)
+
+    if senshu_df.empty or not itin_cols:
+        fig = go.Figure()
+        fig.update_layout(title="旅程データがありません")
+        return fig
+
+    adjacent_places: list[str] = []
+    for _, row in senshu_df.iterrows():
+        vals = [
+            str(row[c]).strip() if pd.notna(row[c]) else ""
+            for c in itin_cols
+        ]
+        # 泉州コードが出現するインデックスを全て取得
+        senshu_idxs = [
+            i for i, v in enumerate(vals)
+            if v in SENSHU_PLACE_CODES
+        ]
+        for si in senshu_idxs:
+            if direction == "after":
+                # si より後の最初の非空コード
+                for j in range(si + 1, len(vals)):
+                    if vals[j] and vals[j] not in SENSHU_PLACE_CODES:
+                        adjacent_places.append(vals[j])
+                        break
+            else:
+                # si より前の最後の非空コード
+                for j in range(si - 1, -1, -1):
+                    if vals[j] and vals[j] not in SENSHU_PLACE_CODES:
+                        adjacent_places.append(vals[j])
+                        break
+
+    if not adjacent_places:
+        fig = go.Figure()
+        title = "泉州訪問直後" if direction == "after" else "泉州訪問直前"
+        fig.update_layout(title=f"{title}の訪問地データが不足しています")
+        return fig
+
+    place_series = pd.Series(adjacent_places)
+    if places_data:
+        place_series = place_series.map(
+            lambda c: places_data.get(c, {}).get("name", c)
+        )
+
+    counts = place_series.value_counts().head(top_n).reset_index()
+    counts.columns = ["訪問地", "件数"]
+
+    title = (
+        f"泉州訪問の直後に訪れた場所（上位 {top_n}）"
+        if direction == "after"
+        else f"泉州訪問の直前に訪れた場所（上位 {top_n}）"
+    )
+    color = "#F59E0B" if direction == "after" else "#3B82F6"
+
+    fig = px.bar(
+        counts,
+        x="件数",
+        y="訪問地",
+        orientation="h",
+        title=title,
+        template="plotly_white",
+        color_discrete_sequence=[color],
+    )
+    fig.update_layout(
+        yaxis={"categoryorder": "total ascending"},
+        xaxis_tickformat=",",
+        height=max(400, top_n * 24),
+    )
+    return fig
+
+
+def plot_senshu_exit_port(df: pd.DataFrame) -> Figure:
+    """
+    泉州地域訪問者が最終的にどの出発港から帰国したかを円グラフで表示。
+    FS1（調査港 = 出国港）を使用。
+    """
+    senshu_df = _get_senshu_df(df)
+
+    if "FS1" not in senshu_df.columns or senshu_df.empty:
+        fig = go.Figure()
+        fig.update_layout(title="出国港データがありません（FS1 列が必要）")
+        return fig
+
+    counts = senshu_df["FS1"].dropna().value_counts()
+    fig = px.pie(
+        names=counts.index,
+        values=counts.values,
+        title="泉州地域訪問者の帰国出発港（調査港）",
+        hole=0.4,
+        template="plotly_white",
+        color_discrete_sequence=px.colors.qualitative.Plotly,
+    )
+    fig.update_traces(textposition="inside", textinfo="percent+label")
+    fig.update_layout(height=420, legend_title="出発港")
+    return fig
+
+
+def plot_senshu_visit_timing(df: pd.DataFrame) -> Figure:
+    """
+    泉州地域訪問が旅程の何番目に当たるかを分析するヒストグラム。
+    (旅程全体のどのタイミングで泉州を訪問するか)
+    """
+    from preprocessor import SENSHU_PLACE_CODES
+
+    senshu_df = _get_senshu_df(df)
+    itin_cols = _get_itinerary_cols(senshu_df)
+
+    if senshu_df.empty or not itin_cols:
+        fig = go.Figure()
+        fig.update_layout(title="旅程データがありません")
+        return fig
+
+    positions: list[int] = []
+    total_stops_list: list[int] = []
+
+    for _, row in senshu_df.iterrows():
+        vals = [
+            str(row[c]).strip() if pd.notna(row[c]) else ""
+            for c in itin_cols
+        ]
+        non_empty = [v for v in vals if v]
+        total_stops = len(non_empty)
+        for i, v in enumerate(vals):
+            if v in SENSHU_PLACE_CODES:
+                positions.append(i + 1)
+                total_stops_list.append(total_stops)
+                break  # 最初の出現のみ
+
+    if not positions:
+        fig = go.Figure()
+        fig.update_layout(title="旅程内の泉州訪問位置データが不足です")
+        return fig
+
+    pos_df = pd.DataFrame({"旅程上の訪問順": positions, "総立ち寄り数": total_stops_list})
+    pos_df["旅程の相対位置（%）"] = (pos_df["旅程上の訪問順"] / pos_df["総立ち寄り数"] * 100).round(0)
+
+    fig = px.histogram(
+        pos_df,
+        x="旅程の相対位置（%）",
+        nbins=10,
+        title="旅程全体の中で泉州を訪問するタイミング（0%=最初, 100%=最後）",
+        template="plotly_white",
+        color_discrete_sequence=["#16A34A"],
+    )
+    fig.update_layout(
+        xaxis_title="旅程相対位置（%）",
+        yaxis_title="人数",
+        height=400,
+        bargap=0.05,
+    )
+    fig.add_vline(
+        x=pos_df["旅程の相対位置（%）"].median(),
+        line_dash="dash",
+        line_color="red",
+        annotation_text=f"中央値 {pos_df['旅程の相対位置（%）'].median():.0f}%",
+        annotation_position="top right",
+    )
+    return fig
+
