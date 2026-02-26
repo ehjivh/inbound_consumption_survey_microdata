@@ -108,6 +108,7 @@ def main() -> None:
         "📅 調査回",
         options=survey_options,
         default=survey_options,
+        key="senshu_selected_rounds",
     )
 
     nat_options = get_nationality_options(df_all)
@@ -116,6 +117,7 @@ def main() -> None:
         options=nat_options,
         default=[],
         placeholder="全国籍（未選択 = 全て）",
+        key="senshu_selected_nat",
     )
 
     st.sidebar.divider()
@@ -323,8 +325,5 @@ def main() -> None:
         st.dataframe(senshu_df.head(500), use_container_width=True)
         st.caption(f"表示: 先頭 500 行 / 泉州地域訪問者 全 {n_senshu:,} 行")
 
-
-if __name__ == "__main__":
-    main()
 
 main()
