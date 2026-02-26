@@ -30,6 +30,15 @@ from analyzer import (
     plot_senshu_nights,
     plot_spending_bar,
     summary_stats,
+    # ── 新機能 ──
+    plot_region_comparison_spending,
+    plot_region_comparison_nights,
+    plot_region_comparison_stats,
+    plot_destinations_by_pref,
+    plot_destinations_top_cities,
+    plot_origin_countries,
+    plot_origin_countries_pie,
+    plot_senshu_origin_countries,
 )
 from preprocessor import InboundDataProcessor
 
@@ -54,6 +63,19 @@ def load_data() -> pd.DataFrame:
     return proc.load_and_process()
 
 
+@st.cache_data(show_spinner=False)
+def load_places() -> dict:
+    """places.json を読み込んでキャッシュする。"""
+    import json
+    places_path = Path(__file__).parent / "data" / "metadata" / "places.json"
+    if places_path.exists():
+        with places_path.open(encoding="utf-8") as f:
+            raw = json.load(f)
+        # コード → name のフラット辞書に変換
+        return {k: v for k, v in raw.items()}
+    return {}
+
+
 # ─────────────────────────────────────────────────────────────
 # アプリ本体
 # ─────────────────────────────────────────────────────────────
@@ -69,6 +91,7 @@ def main() -> None:
     # ── データ読み込み ────────────────────────────────────────
     try:
         df_all = load_data()
+        places_data = load_places()
     except FileNotFoundError as e:
         st.error(
             f"**データが見つかりません。**\n\n{e}\n\n"
@@ -192,6 +215,75 @@ def main() -> None:
             f"泉州地域: 堺市・岸和田市・泉大津市・貝塚市・泉佐野市・和泉市・"
             f"泉南市等  N = {n_senshu}"
         )
+
+    st.divider()
+
+    # ── グラフ 3：泉州地域 vs 他地域 比較 ─────────────────────
+    st.subheader("🔍 泉州地域 vs 大阪府 vs KIX全体 比較分析")
+    st.caption(
+        "関西空港（KIX）利用者を「泉州地域訪問者」「大阪府訪問者（泉州除く）」"
+        "「KIX利用者全体」の3グループに分けて比較します。"
+    )
+
+    # サマリ統計テーブル
+    region_stats_df = plot_region_comparison_stats(df)
+    st.dataframe(region_stats_df, use_container_width=True, hide_index=True)
+
+    cmp_tab1, cmp_tab2 = st.tabs(["💰 費目別消費額比較", "🌃 滞在泊数分布比較"])
+
+    with cmp_tab1:
+        fig_cmp_spend = plot_region_comparison_spending(df)
+        st.plotly_chart(fig_cmp_spend, use_container_width=True)
+
+    with cmp_tab2:
+        fig_cmp_nights = plot_region_comparison_nights(df)
+        st.plotly_chart(fig_cmp_nights, use_container_width=True)
+
+    st.divider()
+
+    # ── グラフ 4：KIX利用者の訪問先（どこへ行ったか） ─────────
+    st.subheader("🗾 KIX利用者はどこへ行ったか？（訪問先分析）")
+    st.caption(
+        "関西空港を利用した旅行者が訪問した都道府県・都市を集計します。"
+        "泉州エリア（大阪府）は緑でハイライトしています。"
+    )
+
+    dest_tab1, dest_tab2 = st.tabs(["🏯 都道府県別訪問分布", "🏙️ 都市・スポット別ランキング"])
+
+    with dest_tab1:
+        top_n_pref = st.slider("表示する都道府県数", min_value=5, max_value=47, value=20, key="top_pref")
+        fig_pref = plot_destinations_by_pref(df, top_n=top_n_pref)
+        st.plotly_chart(fig_pref, use_container_width=True)
+
+    with dest_tab2:
+        top_n_city = st.slider("表示する都市・スポット数", min_value=5, max_value=50, value=20, key="top_city")
+        fig_city = plot_destinations_top_cities(df, places_data=places_data, top_n=top_n_city)
+        st.plotly_chart(fig_city, use_container_width=True)
+
+    st.divider()
+
+    # ── グラフ 5：KIX利用者の出発国（どこから来たか） ──────────
+    st.subheader("🌏 KIX利用者はどこから来たか？（国籍・出発国分析）")
+    st.caption("関西空港を利用した旅行者の国籍・居住地域を分析します。")
+
+    orig_tab1, orig_tab2, orig_tab3 = st.tabs([
+        "📊 KIX全体（棒グラフ）",
+        "🥧 KIX全体（円グラフ）",
+        "🥧 泉州地域訪問者（円グラフ）",
+    ])
+
+    with orig_tab1:
+        top_n_nat = st.slider("表示する国・地域数", min_value=5, max_value=21, value=15, key="top_nat")
+        fig_orig_bar = plot_origin_countries(df, top_n=top_n_nat)
+        st.plotly_chart(fig_orig_bar, use_container_width=True)
+
+    with orig_tab2:
+        fig_orig_pie = plot_origin_countries_pie(df, top_n=10)
+        st.plotly_chart(fig_orig_pie, use_container_width=True)
+
+    with orig_tab3:
+        fig_senshu_pie = plot_senshu_origin_countries(df)
+        st.plotly_chart(fig_senshu_pie, use_container_width=True)
 
     st.divider()
 
