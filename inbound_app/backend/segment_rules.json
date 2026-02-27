@@ -1,0 +1,203 @@
+{
+	"dmo_name": "泉州DMO",
+	"segments": [{
+			"name": "泉州地域滞在層",
+			"logic": "OR",
+			"conditions": [{
+					"variable": "D1_1",
+					"operator": "contains",
+					"value": "堺"
+				},
+				{
+					"variable": "D1_1",
+					"operator": "contains",
+					"value": "岸和田"
+				},
+				{
+					"variable": "D1_1",
+					"operator": "contains",
+					"value": "泉佐野"
+				}
+			]
+		},
+		{
+			"name": "KIX通過層",
+			"logic": "AND",
+			"conditions": [{
+				"variable": "FS1",
+				"operator": "contains",
+				"value": "KIX"
+			}]
+		},
+		{
+			"name": "大阪府滞在層",
+			"logic": "OR",
+			"conditions": [{
+					"variable": "D1_1",
+					"operator": "contains",
+					"value": "大阪市"
+				},
+				{
+					"variable": "D1_1",
+					"operator": "contains",
+					"value": "堺市"
+				},
+				{
+					"variable": "D1_1",
+					"operator": "contains",
+					"value": "岸和田市"
+				},
+				{
+					"variable": "D1_1",
+					"operator": "contains",
+					"value": "豊中市"
+				},
+				{
+					"variable": "D1_1",
+					"operator": "contains",
+					"value": "池田市"
+				},
+				{
+					"variable": "D1_1",
+					"operator": "contains",
+					"value": "吹田市"
+				},
+				{
+					"variable": "D1_1",
+					"operator": "contains",
+					"value": "泉大津市"
+				},
+				{
+					"variable": "D1_1",
+					"operator": "contains",
+					"value": "高槻市"
+				},
+				{
+					"variable": "D1_1",
+					"operator": "contains",
+					"value": "貝塚市"
+				},
+				{
+					"variable": "D1_1",
+					"operator": "contains",
+					"value": "守口市"
+				},
+				{
+					"variable": "D1_1",
+					"operator": "contains",
+					"value": "枚方市"
+				},
+				{
+					"variable": "D1_1",
+					"operator": "contains",
+					"value": "茨木市"
+				},
+				{
+					"variable": "D1_1",
+					"operator": "contains",
+					"value": "八尾市"
+				},
+				{
+					"variable": "D1_1",
+					"operator": "contains",
+					"value": "泉佐野市"
+				},
+				{
+					"variable": "D1_1",
+					"operator": "contains",
+					"value": "富田林市"
+				},
+				{
+					"variable": "D1_1",
+					"operator": "contains",
+					"value": "寝屋川市"
+				},
+				{
+					"variable": "D1_1",
+					"operator": "contains",
+					"value": "河内長野市"
+				},
+				{
+					"variable": "D1_1",
+					"operator": "contains",
+					"value": "松原市"
+				},
+				{
+					"variable": "D1_1",
+					"operator": "contains",
+					"value": "大東市"
+				},
+				{
+					"variable": "D1_1",
+					"operator": "contains",
+					"value": "和泉市"
+				},
+				{
+					"variable": "D1_1",
+					"operator": "contains",
+					"value": "箕面市"
+				},
+				{
+					"variable": "D1_1",
+					"operator": "contains",
+					"value": "柏原市"
+				},
+				{
+					"variable": "D1_1",
+					"operator": "contains",
+					"value": "羽曳野市"
+				},
+				{
+					"variable": "D1_1",
+					"operator": "contains",
+					"value": "門真市"
+				},
+				{
+					"variable": "D1_1",
+					"operator": "contains",
+					"value": "摂津市"
+				},
+				{
+					"variable": "D1_1",
+					"operator": "contains",
+					"value": "高石市"
+				},
+				{
+					"variable": "D1_1",
+					"operator": "contains",
+					"value": "藤井寺市"
+				},
+				{
+					"variable": "D1_1",
+					"operator": "contains",
+					"value": "東大阪市"
+				},
+				{
+					"variable": "D1_1",
+					"operator": "contains",
+					"value": "泉南市"
+				},
+				{
+					"variable": "D1_1",
+					"operator": "contains",
+					"value": "四條畷市"
+				},
+				{
+					"variable": "D1_1",
+					"operator": "contains",
+					"value": "交野市"
+				},
+				{
+					"variable": "D1_1",
+					"operator": "contains",
+					"value": "大阪狭山市"
+				},
+				{
+					"variable": "D1_1",
+					"operator": "contains",
+					"value": "阪南市"
+				}
+			]
+		}
+	]
+}

@@ -1,0 +1,13 @@
+{
+	"name": "inbound-survey-root",
+	"version": "1.0.0",
+	"description": "インバウンド消費動向 可視化システム — ルート起動スクリプト",
+	"private": true,
+	"scripts": {
+		"dev": "npm run dev:frontend",
+		"dev:frontend": "cd inbound_app/frontend && npm run dev",
+		"dev:backend": "cd inbound_app/backend && uvicorn main:app --reload --port 8000",
+		"build": "cd inbound_app/frontend && npm run build",
+		"install:all": "cd inbound_app/frontend && npm install"
+	}
+}

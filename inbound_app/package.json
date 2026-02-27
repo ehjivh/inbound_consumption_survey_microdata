@@ -1,0 +1,60 @@
+{
+	"name": "inbound-consumption-survey-app",
+	"version": "1.0.0",
+	"description": "インバウンド消費動向 高速可視化システム",
+	"main": "electron/main.js",
+	"scripts": {
+		"dev:backend": "cd backend && uvicorn main:app --reload --port 8000",
+		"dev:frontend": "cd frontend && npm run dev",
+		"dev:electron": "electron .",
+		"build:frontend": "cd frontend && npm run build",
+		"build:backend": "pyinstaller backend.spec --distpath dist/backend --workpath build",
+		"build:electron": "electron-builder --win --x64",
+		"build": "npm run build:frontend && npm run build:backend && npm run build:electron",
+		"install:frontend": "cd frontend && npm install",
+		"setup": "npm install && npm run install:frontend"
+	},
+	"keywords": ["inbound", "tourism", "duckdb", "fastapi", "electron"],
+	"author": "DMO",
+	"license": "MIT",
+	"devDependencies": {
+		"electron": "^31.0.0",
+		"electron-builder": "^24.13.0"
+	},
+	"build": {
+		"appId": "jp.dmo.inbound-survey",
+		"productName": "インバウンド消費動向 可視化システム",
+		"directories": {
+			"buildResources": "assets",
+			"output": "release"
+		},
+		"files": [
+			"electron/**/*",
+			"frontend/dist/**/*"
+		],
+		"extraResources": [{
+				"from": "dist/backend",
+				"to": "backend",
+				"filter": ["**/*"]
+			},
+			{
+				"from": "inbound_app/data",
+				"to": "data",
+				"filter": ["**/*"]
+			}
+		],
+		"win": {
+			"target": [{
+				"target": "nsis",
+				"arch": ["x64"]
+			}],
+			"icon": "assets/icon.ico"
+		},
+		"nsis": {
+			"oneClick": false,
+			"allowToChangeInstallationDirectory": true,
+			"installerLanguages": ["ja"],
+			"language": 1041
+		}
+	}
+}

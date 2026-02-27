@@ -1,42 +1,122 @@
-# =========================
-# Data & Outputs
-# =========================
-# 生データ、中間データ、処理済みデータはすべて除外
-data/raw/
-data/interim/
-data/processed/
-
-# 分析結果の出力ファイル（必要に応じて解除）
-output/
-*.csv
-*.xlsx
-*.parquet
-*.json
-
-# ただし、メタデータなどの設定用JSONはトラッキング対象とする場合は以下を記述
-# !data/metadata/inbound_survey_metadata.json
-
-# =========================
-# Python & Environment
-# =========================
-# バイトコード
+# ============================================================
+# Python
+# ============================================================
 __pycache__/
 *.py[cod]
 *$py.class
+*.pyo
+*.pyd
+*.egg
+*.egg-info/
+.eggs/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+htmlcov/
+.coverage
+coverage.xml
+pip-log.txt
+
+# PyInstaller 成果物
+build/
+dist/
+*.spec.bak
+
+# Jupyter
+.ipynb_checkpoints/
 
 # 仮想環境
 .venv/
 venv/
 env/
 
-# Jupyter Notebookのチェックポイント
-.ipynb_checkpoints/
-
-# =========================
-# Secrets & Configs
-# =========================
-# Streamlitのシークレット情報
-.streamlit/secrets.toml
-
-# 環境変数
+# 環境変数・シークレット
 .env
+.env.local
+.env.production
+.streamlit/secrets.toml
+secrets.json
+
+# ============================================================
+# Node.js / npm / Electron
+# ============================================================
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+
+# Vite / React ビルド成果物
+inbound_app/frontend/dist/
+inbound_app/frontend/.vite/
+
+# Electron ビルド成果物
+inbound_app/dist/
+inbound_app/release/
+inbound_app/out/
+
+# ============================================================
+# データファイル（機密性の高いマイクロデータ）
+# ============================================================
+# 生CSV個票データ
+*.csv
+*.xlsx
+
+# Parquet 変換キャッシュ
+*.parquet
+inbound_app/data/parquet/
+data/raw/
+data/interim/
+data/processed/
+
+# 出力
+output/
+
+# ============================================================
+# JSON（メタデータ・ルール定義はトラッキング対象、データは除外）
+# ============================================================
+# 基本的にJSONは除外
+*.json
+# ただし以下の設定ファイルはトラッキング対象
+!inbound_app/backend/segment_rules.json
+!2024.4-6/A1全国調査/a1_inbound_survey_metadata.json
+!2024.4-6/B1地域調査/inbound_survey_metadata.json
+!2024.4-6/B1地域調査/places.json
+!2024.4-6/B1地域調査/prefectures.json
+!2024.4-6/B1地域調査/variables.json
+!data/metadata/a1_inbound_survey_metadata.json
+!data/metadata/b1_inbound_survey_metadata.json
+!data/metadata/places.json
+!package.json
+!package-lock.json
+!tsconfig*.json
+!vite.config.*
+!tailwind.config.*
+!postcss.config.*
+
+# ============================================================
+# IDE / Editor
+# ============================================================
+.vscode/settings.json
+.vscode/launch.json
+.vscode/tasks.json
+.idea/
+*.suo
+*.sw?
+
+# ============================================================
+# OS
+# ============================================================
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ============================================================
+# ログ・一時ファイル
+# ============================================================
+*.log
+logs/
+tmp/
+temp/
+*.tmp
+*.bak
