@@ -4,24 +4,29 @@
  */
 
 import { useEffect, useState, useCallback } from 'react'
-import { api, TrendRow, ExpenditureRow, SankeyData } from '@/api/client'
+import { api, TrendRow, ExpenditureRow, SankeyData, SenshuFlowData } from '@/api/client'
 import { useStore } from '@/store/useStore'
 import TrendChart from '@/components/charts/TrendChart'
 import ExpenditureChart, { TreemapChart } from '@/components/charts/ExpenditureChart'
 import SankeyChart from '@/components/charts/SankeyChart'
+import SenshuFlowChart from '@/components/charts/SenshuFlowChart'
 
 type MetricKey = 'avg_expenditure' | 'avg_nights'
 
 export default function Dashboard() {
   const { filters, dmoName, setGlobalError } = useStore()
-  const [trends,       setTrends]       = useState<TrendRow[]>([])
-  const [expenditure,  setExpenditure]  = useState<ExpenditureRow[]>([])
-  const [drillData,    setDrillData]    = useState<ExpenditureRow[] | null>(null)
-  const [drillCat,     setDrillCat]     = useState<string | null>(null)
-  const [sankey,       setSankey]       = useState<SankeyData>({ nodes: [], links: [] })
-  const [loading,      setLoading]      = useState(false)
-  const [metric,       setMetric]       = useState<MetricKey>('avg_expenditure')
-  const [drillSegment, setDrillSegment] = useState<string | null>(null)
+  const [trends,          setTrends]          = useState<TrendRow[]>([])
+  const [expenditure,     setExpenditure]     = useState<ExpenditureRow[]>([])
+  const [drillData,       setDrillData]       = useState<ExpenditureRow[] | null>(null)
+  const [drillCat,        setDrillCat]        = useState<string | null>(null)
+  const [sankey,          setSankey]          = useState<SankeyData>({ nodes: [], links: [] })
+  const [drillSankey,     setDrillSankey]     = useState<SankeyData | null>(null)
+  const [focusNode,       setFocusNode]       = useState<string | null>(null)
+  const [senshuFlow,      setSenshuFlow]      = useState<SenshuFlowData | null>(null)
+  const [loading,         setLoading]         = useState(false)
+  const [drillSankeyLoad, setDrillSankeyLoad] = useState(false)
+  const [metric,          setMetric]          = useState<MetricKey>('avg_expenditure')
+  const [drillSegment,    setDrillSegment]    = useState<string | null>(null)
 
   const fetch = useCallback(async () => {
     setLoading(true)
@@ -30,14 +35,19 @@ export default function Dashboard() {
       Object.entries(filters).filter(([, v]) => v.length > 0)
     ) as Record<string, string[]>
     try {
-      const [t, e, s] = await Promise.all([
+      const [t, e, s, sf] = await Promise.all([
         api.getTrends(params).catch(() => [] as TrendRow[]),
         api.getExpenditure(params).catch(() => [] as ExpenditureRow[]),
         api.getSankey(params).catch(() => ({ nodes: [], links: [] } as SankeyData)),
+        api.getSenshuFlow(params).catch(() => null),
       ])
       setTrends(t)
       setExpenditure(e)
       setSankey(s)
+      setSenshuFlow(sf)
+      // フィルタ変更時はドリルダウンをリセット
+      setFocusNode(null)
+      setDrillSankey(null)
     } catch (err) {
       setGlobalError((err as Error).message)
     } finally {
@@ -47,14 +57,29 @@ export default function Dashboard() {
 
   useEffect(() => { fetch() }, [fetch])
 
-  // ドリルダウン
-  const handleCatClick = async (cat: string) => {
+  // ドリルダウン（既存の支出データをそのままTreemapに渡す）
+  const handleCatClick = (cat: string, seg?: string) => {
+    setDrillData(expenditure)
+    setDrillCat(cat)
+    setDrillSegment(seg ?? (expenditure.length ? expenditure[0].visitor_group as string : null))
+  }
+
+  // Sankey ノードクリック → そのノードを通過するリンクのみ取得
+  const handleNodeClick = async (node: string) => {
+    if (focusNode === node) {
+      // 同じノードを再クリック → リセット
+      setFocusNode(null)
+      setDrillSankey(null)
+      return
+    }
+    setFocusNode(node)
+    setDrillSankeyLoad(true)
     const params = Object.fromEntries(
       Object.entries(filters).filter(([, v]) => v.length > 0)
     ) as Record<string, string[]>
-    const drill = await api.getExpenditure(params, cat).catch(() => null)
-    if (drill) { setDrillData(drill); setDrillCat(cat) }
-    if (expenditure.length) setDrillSegment(expenditure[0].visitor_group as string)
+    const result = await api.getSankey(params, node).catch(() => null)
+    setDrillSankey(result)
+    setDrillSankeyLoad(false)
   }
 
   return (
@@ -103,7 +128,7 @@ export default function Dashboard() {
             <span className="text-xs text-gray-400 font-normal ml-2">（費目クリックで内訳表示）</span>
           </h2>
           {expenditure.length > 0
-            ? <ExpenditureChart data={expenditure} onCategoryClick={handleCatClick} />
+            ? <ExpenditureChart data={expenditure} onCategoryClick={(cat, seg) => handleCatClick(cat, seg)} />
             : <EmptyState label="A1調査データをアップロードしてください" />
           }
         </section>
@@ -134,8 +159,44 @@ export default function Dashboard() {
 
       {/* Sankey */}
       <section className="card">
-        <h2 className="text-sm font-semibold text-gray-700 mb-3">🗺 周遊ルート（Sankey）</h2>
-        <SankeyChart data={sankey} />
+        <h2 className="text-sm font-semibold text-gray-700 mb-1">🗺 周遊ルート（Sankey）</h2>
+        <p className="text-xs text-gray-400 mb-3">ノードをクリックするとその場所を通過するルートを詳細表示します。再クリックで解除。</p>
+        <SankeyChart
+          data={sankey}
+          onNodeClick={handleNodeClick}
+          focusNode={focusNode}
+        />
+        {/* ドリルダウン詳細 */}
+        {focusNode && (
+          <div className="mt-4 border-t pt-4">
+            <div className="flex items-center gap-3 mb-2">
+              <span className="text-sm font-semibold text-gray-700">📍 {focusNode} 経由ルート詳細</span>
+              <button
+                onClick={() => { setFocusNode(null); setDrillSankey(null) }}
+                className="text-xs text-gray-400 hover:text-gray-600 border border-gray-300 px-2 py-0.5 rounded"
+              >✕ 解除</button>
+              {drillSankeyLoad && <span className="text-xs text-gray-400">読み込み中…</span>}
+            </div>
+            {drillSankey && drillSankey.nodes.length > 0
+              ? <SankeyChart
+                  data={drillSankey}
+                  title={`${focusNode} 経由ルート`}
+                  focusNode={focusNode}
+                />
+              : !drillSankeyLoad && <p className="text-gray-400 text-sm">このノードを通過するルートが見つかりません</p>
+            }
+          </div>
+        )}
+      </section>
+
+      {/* 泉州地域 前後フロー */}
+      <section className="card">
+        <h2 className="text-sm font-semibold text-gray-700 mb-1">📍 泉州地域 立ち寄り前後フロー</h2>
+        <p className="text-xs text-gray-400 mb-3">泉州地域を訪れた旅行者が、直前・直後にどこを訪問していたかを集計（B1調査・推計値）</p>
+        {senshuFlow
+          ? <SenshuFlowChart data={senshuFlow} />
+          : <EmptyState label="B1調査データをアップロードしてください" />
+        }
       </section>
     </div>
   )

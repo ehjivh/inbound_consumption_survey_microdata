@@ -291,6 +291,7 @@ def get_sankey(
     visit_count:    list[str] | None = Query(default=None),
     purpose:        list[str] | None = Query(default=None),
     top_n:          int              = Query(default=30, description="上位 N 経路"),
+    focus_node:     str | None       = Query(default=None, description="このノードを通過する経路のみ返す"),
 ):
     """
     Sankey ダイアグラム用の経路データを返す。
@@ -392,6 +393,12 @@ def get_sankey(
     if rows.empty:
         return {"nodes": [], "links": []}
 
+    # focus_node 指定時はそのノードを通過するリンクのみ残す
+    if focus_node:
+        rows = rows[(rows["source"] == focus_node) | (rows["target"] == focus_node)]
+        if rows.empty:
+            return {"nodes": [], "links": []}
+
     # Plotly Sankey 形式へ変換
     all_nodes = list(set(rows["source"].tolist() + rows["target"].tolist()))
     node_idx  = {n: i for i, n in enumerate(all_nodes)}
@@ -446,6 +453,115 @@ def _sankey_fallback(con: duckdb.DuckDBPyConnection, filter_clause: str, top_n: 
         }
     except Exception:
         return {"nodes": [], "links": []}
+
+
+# ──────────────────────────────────────────────────────────────
+# /api/senshu-flow  泉州地域 前後フロー分析
+# ──────────────────────────────────────────────────────────────
+
+@router.get("/senshu-flow")
+def get_senshu_flow(
+    survey_year:    list[str] | None = Query(default=None),
+    survey_quarter: list[str] | None = Query(default=None),
+    nationality:    list[str] | None = Query(default=None),
+    top_n:          int              = Query(default=15),
+):
+    """
+    泉州地域（segment_rules.json の泉州地域滞在層条件）の
+    直前訪問地・直後訪問地を集計して返す。
+    B1 Parquet の C1_入国, C1_1〜C1_13, C1_出国 を使用。
+    """
+    _parquet_exists(B1_PARQUET)
+    import re as _re
+
+    # 泉州地域キーワードを segment_rules.json から取得
+    rules = load_rules()
+    senshu_seg = next(
+        (s for s in rules.get("segments", []) if "泉州" in s.get("name", "")),
+        None,
+    )
+    if not senshu_seg:
+        raise HTTPException(404, "泉州地域セグメントが segment_rules.json に定義されていません")
+    keywords = [c["value"] for c in senshu_seg.get("conditions", []) if c.get("operator") == "contains"]
+    if not keywords:
+        raise HTTPException(404, "泉州地域セグメントに contains 条件がありません")
+
+    con = get_connection()
+    b1_cols = con.execute(
+        f"SELECT column_name FROM (DESCRIBE SELECT * FROM read_parquet('{B1_PARQUET}') LIMIT 0)"
+    ).fetchdf()["column_name"].tolist()
+
+    weight_col = "WEIGHT_PH1_CALIB" if "WEIGHT_PH1_CALIB" in b1_cols else "WEIGHT"
+    entry_col  = "C1_入国" if "C1_入国" in b1_cols else None
+    exit_col   = "C1_出国" if "C1_出国" in b1_cols else None
+    c1_visit_cols = sorted(
+        [c for c in b1_cols if _re.match(r'^C1_\d+$', c)],
+        key=lambda c: int(c.split("_")[1]),
+    )
+    path_cols = (
+        ([entry_col] if entry_col else [])
+        + c1_visit_cols
+        + ([exit_col] if exit_col else [])
+    )
+
+    # フィルタ適用して必要列のみ取得
+    filter_parts: list[str] = []
+    if survey_year:
+        filter_parts.append("survey_year IN (" + ",".join(f"'{v}'" for v in survey_year) + ")")
+    if survey_quarter:
+        filter_parts.append("survey_quarter IN (" + ",".join(f"'{v}'" for v in survey_quarter) + ")")
+    if nationality:
+        filter_parts.append("国籍･地域_c IN (" + ",".join(f"'{v}'" for v in nationality) + ")")
+    where = ("WHERE " + " AND ".join(filter_parts)) if filter_parts else ""
+
+    needed_cols = [f'"{c}"' for c in path_cols if c] + [f'"{weight_col}"']
+    try:
+        df = con.execute(
+            f"SELECT {', '.join(needed_cols)} FROM read_parquet('{B1_PARQUET}') {where}"
+        ).fetchdf()
+    except Exception as e:
+        raise HTTPException(500, str(e))
+
+    BAD = {"nan", "None", "非該当", "-99", "", "nan\n"}
+
+    def is_senshu(val: str) -> bool:
+        return bool(val) and val not in BAD and any(kw in val for kw in keywords)
+
+    def is_valid(val: str) -> bool:
+        return bool(val) and val not in BAD and val.lower() != "nan" and val.strip() != ""
+
+    before_counts: dict[str, float] = {}
+    after_counts:  dict[str, float] = {}
+
+    path_data = df[path_cols].fillna("").astype(str).values
+    weights   = df[weight_col].fillna(0).astype(float).values
+
+    for row_vals, w in zip(path_data, weights):
+        if w <= 0:
+            continue
+        for i, place in enumerate(row_vals):
+            if is_senshu(place):
+                if i > 0:
+                    prev = row_vals[i - 1]
+                    if is_valid(prev) and not is_senshu(prev):
+                        before_counts[prev] = before_counts.get(prev, 0.0) + w
+                if i < len(row_vals) - 1:
+                    nxt = row_vals[i + 1]
+                    if is_valid(nxt) and not is_senshu(nxt):
+                        after_counts[nxt] = after_counts.get(nxt, 0.0) + w
+                break  # 各行で最初のヒットのみ
+
+    def top(d: dict, n: int) -> list:
+        return [
+            {"place": p, "count": int(round(v))}
+            for p, v in sorted(d.items(), key=lambda x: x[1], reverse=True)[:n]
+        ]
+
+    return {
+        "senshu_keywords": keywords,
+        "before": top(before_counts, top_n),
+        "after":  top(after_counts, top_n),
+    }
 
 
 # ──────────────────────────────────────────────────────────────

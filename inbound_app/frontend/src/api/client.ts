@@ -64,6 +64,13 @@ export interface FilterOptions {
   purpose: string[]
 }
 
+export interface SenshuFlowItem { place: string; count: number }
+export interface SenshuFlowData {
+  senshu_keywords: string[]
+  before: SenshuFlowItem[]
+  after:  SenshuFlowItem[]
+}
+
 export type ParquetStatus = { exists: boolean; rows?: number; min_year?: string; max_year?: string; error?: string }
 export interface UploadHistoryEntry {
   hash: string
@@ -132,10 +139,16 @@ export const api = {
     if (category) qs.set('category', category)
     return request<ExpenditureRow[]>(`/expenditure?${qs}`)
   },
-  getSankey: (params: Record<string, string[]>) => {
+  getSankey: (params: Record<string, string[]>, focusNode?: string | null) => {
     const qs = new URLSearchParams()
     Object.entries(params).forEach(([k, vals]) => vals.forEach(v => qs.append(k, v)))
+    if (focusNode) qs.set('focus_node', focusNode)
     return request<SankeyData>(`/sankey?${qs}`)
+  },
+  getSenshuFlow: (params: Record<string, string[]>) => {
+    const qs = new URLSearchParams()
+    Object.entries(params).forEach(([k, vals]) => vals.forEach(v => qs.append(k, v)))
+    return request<SenshuFlowData>(`/senshu-flow?${qs}`)
   },
   getSegments: (params: Record<string, string[]>) => {
     const qs = new URLSearchParams()

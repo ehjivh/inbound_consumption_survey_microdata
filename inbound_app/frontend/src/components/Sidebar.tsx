@@ -84,8 +84,9 @@ export default function Sidebar() {
                     const sel = Array.from(e.target.selectedOptions).map(o => o.value)
                     setFilter(key, sel)
                   }}
-                  className="w-full bg-brand-800 border border-brand-600 rounded text-xs text-white p-1
-                             [&>option]:py-0.5 focus:outline-none focus:ring-1 focus:ring-brand-400"
+                  className="w-full bg-white border border-brand-400 rounded text-xs text-gray-900 p-1
+                             [&>option]:py-0.5 [&>option:checked]:bg-brand-100 [&>option:checked]:text-brand-800
+                             focus:outline-none focus:ring-1 focus:ring-brand-400"
                 >
                   {opts.map(o => <option key={o} value={o}>{o}</option>)}
                 </select>

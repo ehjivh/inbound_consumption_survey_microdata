@@ -12,7 +12,7 @@ const COLORS = [
 
 interface Props {
   data: ExpenditureRow[]
-  onCategoryClick?: (category: string) => void
+  onCategoryClick?: (category: string, segment?: string) => void
   title?: string
 }
 
@@ -47,8 +47,10 @@ export default function ExpenditureChart({ data, onCategoryClick, title }: Props
         clickmode: 'event',
       }}
       onClick={(e) => {
-        const cat = (e as { points?: { data?: { name?: string } }[] })?.points?.[0]?.data?.name
-        if (cat && onCategoryClick) onCategoryClick(cat)
+        const pt = (e as { points?: { data?: { name?: string }; x?: string }[] })?.points?.[0]
+        const cat = pt?.data?.name
+        const seg = pt?.x
+        if (cat && onCategoryClick) onCategoryClick(cat, seg)
       }}
       useResizeHandler
       style={{ width: '100%', height: '360px' }}
