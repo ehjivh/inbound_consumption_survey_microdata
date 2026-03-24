@@ -8,8 +8,12 @@
 		"dev:frontend": "cd frontend && npm run dev",
 		"dev:electron": "electron .",
 		"build:frontend": "cd frontend && npm run build",
-		"build:backend": "pyinstaller backend.spec --distpath dist/backend --workpath build",
+		"build:backend": "python3 -m pip install pyinstaller && python3 -m PyInstaller ../backend.spec --distpath dist/backend --workpath build",
 		"build:electron": "electron-builder --win --x64",
+		"build:electron:mac": "electron-builder --mac --arm64",
+		"build:electron:mac:x64": "electron-builder --mac --x64",
+		"build:electron:mac:universal": "electron-builder --mac --universal",
+		"build:mac": "npm run build:frontend && npm run build:backend && npm run build:electron:mac",
 		"build": "npm run build:frontend && npm run build:backend && npm run build:electron",
 		"install:frontend": "cd frontend && npm install",
 		"setup": "npm install && npm run install:frontend"
@@ -38,7 +42,7 @@
 				"filter": ["**/*"]
 			},
 			{
-				"from": "inbound_app/data",
+				"from": "../data",
 				"to": "data",
 				"filter": ["**/*"]
 			}
@@ -49,6 +53,13 @@
 				"arch": ["x64"]
 			}],
 			"icon": "assets/icon.ico"
+		},
+		"mac": {
+			"target": [
+				"dmg",
+				"zip"
+			],
+			"category": "public.app-category.business"
 		},
 		"nsis": {
 			"oneClick": false,

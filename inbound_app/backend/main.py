@@ -18,7 +18,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
-from routers import analysis, settings, upload
+from routers import analysis, overview, settings, upload
 
 # ── ロガー設定 ──────────────────────────────────────────────
 logging.basicConfig(
@@ -49,6 +49,7 @@ app.add_middleware(
 app.include_router(upload.router)
 app.include_router(settings.router)
 app.include_router(analysis.router)
+app.include_router(overview.router)
 
 
 @app.get("/api/health")

@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 import duckdb
 from fastapi import APIRouter, HTTPException
@@ -40,7 +40,7 @@ class Segment(BaseModel):
     name:       str
     logic:      str                  = "AND"
     conditions: list[Condition]      = Field(default_factory=list)
-    color:      str | None           = None
+    color:      Optional[str]           = None
 
 
 class SegmentRules(BaseModel):
@@ -77,7 +77,7 @@ def get_places():
         "flat": [{"id": "110001", "name": "札幌市", "prefecture": "北海道", "prefecture_id": "1"}, ...]
       }
     """
-    places_path: Path | None = None
+    places_path: Optional[Path] = None
     for candidate in _PLACES_CANDIDATES:
         if candidate.exists():
             places_path = candidate

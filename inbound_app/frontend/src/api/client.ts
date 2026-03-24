@@ -71,6 +71,111 @@ export interface SenshuFlowData {
   after:  SenshuFlowItem[]
 }
 
+export interface CoOccurrenceNode {
+  id: string
+  label: string
+  count: number
+}
+
+export interface CoOccurrenceEdge {
+  source: string
+  target: string
+  count: number
+}
+
+export interface CoOccurrenceData {
+  nodes: CoOccurrenceNode[]
+  edges: CoOccurrenceEdge[]
+}
+
+export interface PersonaSampleRecord {
+  nationality: string | null
+  age_group: string | null
+  visit_count: string | null
+  attributes: Record<string, string | number | null>
+  expenditures: Record<string, number>
+  route: string[]
+  record_keys?: Record<string, string | number>
+}
+
+export interface PersonaSampleResponse {
+  segment_name: string
+  sample_size: number
+  records: PersonaSampleRecord[]
+}
+
+export interface OverviewTrendPoint {
+  survey_year: string
+  survey_quarter: string
+  total_visitors: number
+  total_expenditure: number
+}
+
+export interface OverviewTrendsResponse {
+  data: OverviewTrendPoint[]
+}
+
+export interface OverviewCompositionItem {
+  code: string
+  weighted_visitors: number
+  share_pct: number
+}
+
+export interface OverviewCompositionResponse {
+  nationality: OverviewCompositionItem[]
+  purpose: OverviewCompositionItem[]
+}
+
+export interface OverviewPrefectureItem {
+  prefecture_id: string
+  prefecture_name: string
+  weighted_visitors: number
+  est_expenditure: number
+  visit_rate_pct: number
+}
+
+export interface OverviewPrefecturesResponse {
+  data: OverviewPrefectureItem[]
+}
+
+export interface DataDictionaryCategory {
+  code: string
+  label: string
+}
+
+export interface DataDictionaryItem {
+  source: 'A1' | 'B1' | string
+  variable: string
+  label: string
+  type: string
+  categories: DataDictionaryCategory[]
+}
+
+export interface DataDictionaryResponse {
+  items: DataDictionaryItem[]
+  total: number
+}
+
+export interface DictionaryStatPoint {
+  code: string
+  label: string
+  weighted_count: number
+  share_pct: number
+}
+
+export interface DictionaryStatVariable {
+  variable: string
+  label: string
+  type: string
+  category_count: number
+  points: DictionaryStatPoint[]
+}
+
+export interface DictionaryStatsResponse {
+  source: 'A1' | 'B1' | string
+  variables: DictionaryStatVariable[]
+}
+
 export type ParquetStatus = { exists: boolean; rows?: number; min_year?: string; max_year?: string; error?: string }
 export interface UploadHistoryEntry {
   hash: string
@@ -155,5 +260,26 @@ export const api = {
     Object.entries(params).forEach(([k, vals]) => vals.forEach(v => qs.append(k, v)))
     return request<{ visitor_group: string; weighted_count: number; sample_count: number }[]>(`/segments?${qs}`)
   },
+  getCoOccurrence: (params: Record<string, string[]>, segmentName: string, minPairCount = 2, topNPairs = 120) => {
+    const qs = new URLSearchParams()
+    Object.entries(params).forEach(([k, vals]) => vals.forEach(v => qs.append(k, v)))
+    qs.set('segment_name', segmentName)
+    qs.set('min_pair_count', String(minPairCount))
+    qs.set('top_n_pairs', String(topNPairs))
+    return request<CoOccurrenceData>(`/analysis/co-occurrence?${qs}`)
+  },
+  getPersonaSample: (params: Record<string, string[]>, segmentName: string, sampleSize = 5) => {
+    const qs = new URLSearchParams()
+    Object.entries(params).forEach(([k, vals]) => vals.forEach(v => qs.append(k, v)))
+    qs.set('segment_name', segmentName)
+    qs.set('sample_size', String(sampleSize))
+    return request<PersonaSampleResponse>(`/analysis/persona-sample?${qs}`)
+  },
+  getOverviewTrends: () => request<OverviewTrendsResponse>('/overview/trends'),
+  getOverviewComposition: () => request<OverviewCompositionResponse>('/overview/composition'),
+  getOverviewPrefectures: () => request<OverviewPrefecturesResponse>('/overview/prefectures'),
+  getOverviewDictionary: () => request<DataDictionaryResponse>('/overview/dictionary'),
+  getOverviewDictionaryStats: (source: 'A1' | 'B1' = 'A1', maxVariables = 8, topN = 10) =>
+    request<DictionaryStatsResponse>(`/overview/dictionary-stats?source=${source}&max_variables=${maxVariables}&top_n=${topN}`),
   health: () => request<{ status: string }>('/health'),
 }

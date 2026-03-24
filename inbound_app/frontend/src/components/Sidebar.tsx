@@ -10,6 +10,7 @@ import { useStore } from '@/store/useStore'
 
 const NAV = [
   { to: '/',         label: '📊 ダッシュボード' },
+  { to: '/overview', label: '🌏 全国マクロ/辞書' },
   { to: '/upload',   label: '📤 データアップロード' },
   { to: '/settings', label: '⚙️ セグメント設定' },
 ]

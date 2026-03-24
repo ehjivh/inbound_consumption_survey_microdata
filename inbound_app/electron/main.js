@@ -15,6 +15,9 @@ const path = require('path')
 const {
 	spawn
 } = require('child_process')
+const {
+	execSync
+} = require('child_process')
 const http = require('http')
 const fs = require('fs')
 
@@ -24,6 +27,25 @@ const HEALTH_URL = `${API_URL}/api/health`
 
 let mainWindow = null
 let backendProc = null
+
+function isRosettaTranslatedProcess() {
+	if (process.platform !== 'darwin') return false
+	try {
+		return execSync('sysctl -in sysctl.proc_translated', {
+			stdio: ['ignore', 'pipe', 'ignore'],
+			encoding: 'utf8',
+		}).trim() === '1'
+	} catch {
+		return false
+	}
+}
+
+// macOS で Rosetta 変換実行時に V8 のクラッシュを回避するため、JIT を抑制する
+if (isRosettaTranslatedProcess()) {
+	app.commandLine.appendSwitch('js-flags', '--jitless')
+	app.disableHardwareAcceleration()
+	console.warn('[electron] Running under Rosetta translation. Enabled --jitless for stability.')
+}
 
 // ── バックエンドを起動 ────────────────────────────────────────
 
@@ -38,9 +60,9 @@ function startBackend() {
 		backendCmd = process.platform === 'win32' ? 'uvicorn' : 'uvicorn'
 		backendArgs = ['main:app', '--host', '127.0.0.1', '--port', String(API_PORT)]
 	} else {
-		// 本番時: PyInstaller でビルドした backend_server.exe を起動
-		const exePath = path.join(process.resourcesPath, 'backend', 'backend_server.exe')
-		backendCmd = exePath
+		// 本番時: PyInstaller でビルドした backend_server を起動
+		const backendName = process.platform === 'win32' ? 'backend_server.exe' : 'backend_server'
+		backendCmd = path.join(process.resourcesPath, 'backend', backendName)
 		backendArgs = []
 		backendCwd = path.join(process.resourcesPath, 'backend')
 	}

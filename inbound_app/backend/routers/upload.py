@@ -13,7 +13,7 @@ import logging
 import re
 from datetime import datetime
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Optional
 
 import pandas as pd
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
@@ -54,7 +54,7 @@ def _file_hash(content: bytes) -> str:
     return hashlib.sha256(content).hexdigest()
 
 
-def _check_duplicate(file_hash: str) -> dict | None:
+def _check_duplicate(file_hash: str) -> Optional[dict]:
     """
     同一ハッシュが過去にアップロードされていれば、そのレコードを返す。
     未登録なら None を返す。
@@ -161,9 +161,9 @@ def _append_parquet(new_df: pd.DataFrame, parquet_path: Path) -> int:
 @router.post("")
 async def upload_csv(
     file: Annotated[UploadFile, File(description="個票 CSV ファイル")],
-    survey_year: Annotated[str | None, Form()] = None,
-    survey_quarter: Annotated[str | None, Form()] = None,
-    survey_type: Annotated[str | None, Form()] = None,
+    survey_year: Annotated[Optional[str], Form()] = None,
+    survey_quarter: Annotated[Optional[str], Form()] = None,
+    survey_type: Annotated[Optional[str], Form()] = None,
 ):
     """
     個票 CSV をアップロードし、Parquet へ変換・保存する。

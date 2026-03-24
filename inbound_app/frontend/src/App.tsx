@@ -9,6 +9,7 @@ import Sidebar from '@/components/Sidebar'
 import Dashboard from '@/pages/Dashboard'
 import Upload from '@/pages/Upload'
 import Settings from '@/pages/Settings'
+import DataOverview from '@/pages/DataOverview'
 import { useStore } from '@/store/useStore'
 import { api } from '@/api/client'
 
@@ -33,6 +34,7 @@ export default function App() {
         )}
         <Routes>
           <Route path="/" element={<Dashboard />} />
+          <Route path="/overview" element={<DataOverview />} />
           <Route path="/upload" element={<Upload />} />
           <Route path="/settings" element={<Settings />} />
         </Routes>

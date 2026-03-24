@@ -14,13 +14,19 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+from typing import List, Optional
 
 import duckdb
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
 
 from database import A1_PARQUET, B1_PARQUET, get_connection
-from sql_generator import build_case_when, load_rules
+from sql_generator import (
+    build_case_when,
+    build_cooccurrence_sql,
+    build_persona_sample_sql,
+    load_rules,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api", tags=["analysis"])
@@ -39,11 +45,11 @@ def _parquet_exists(path: Path) -> None:
 
 
 def _build_filter_clause(
-    survey_year: list[str] | None,
-    survey_quarter: list[str] | None,
-    nationality: list[str] | None,
-    visit_count: list[str] | None,
-    purpose: list[str] | None,
+    survey_year: Optional[List[str]],
+    survey_quarter: Optional[List[str]],
+    nationality: Optional[List[str]],
+    visit_count: Optional[List[str]],
+    purpose: Optional[List[str]],
 ) -> str:
     """サイドバーフィルタを WHERE 句に変換する。"""
     clauses: list[str] = []
@@ -64,6 +70,97 @@ def _build_filter_clause(
         clauses.append(_in_clause("B1", purpose))
 
     return ("WHERE " + " AND ".join(clauses)) if clauses else ""
+
+
+def _quote_ident(col: str) -> str:
+    return '"' + col.replace('"', '""') + '"'
+
+
+def _get_parquet_columns(con: duckdb.DuckDBPyConnection, parquet_path: Path) -> list[str]:
+    return con.execute(
+        f"SELECT column_name FROM (DESCRIBE SELECT * FROM read_parquet('{parquet_path}') LIMIT 0)"
+    ).fetchdf()["column_name"].tolist()
+
+
+def _detect_cooccurrence_item_columns(all_cols: list[str]) -> list[str]:
+    """共起分析に使う詳細品目列を検出する。"""
+    import re as _re
+
+    # F1_*/F2_* の明細（FA/NA/c は除外）を優先採用
+    cols = [
+        c for c in all_cols
+        if (_re.match(r"^F[12]_\d+$", c) and not c.endswith("_FA") and not c.endswith("_NA"))
+    ]
+    if cols:
+        return sorted(cols, key=lambda x: (x.split("_")[0], int(x.split("_")[1])))
+
+    # フォールバック: 大費目を共起対象とする
+    fallback = [c for c in ["F1_1", "F1_2", "F1_3", "F1_4", "F1_5", "F1_6"] if c in all_cols]
+    return fallback
+
+
+def _detect_attribute_columns(all_cols: list[str]) -> list[str]:
+    candidates = [
+        "国籍･地域_c",
+        "性年代",
+        "E1",
+        "A3",
+        "B1",
+    ]
+    return [c for c in candidates if c in all_cols]
+
+
+def _detect_expenditure_columns(all_cols: list[str]) -> list[str]:
+    import re as _re
+
+    # 1) A1 の金額系（トップカテゴリ）を優先
+    a1_amount_cols = [c for c in ["F_a", "F_b", "F_c", "F_d", "F_e", "F_f"] if c in all_cols]
+    if a1_amount_cols:
+        return a1_amount_cols
+
+    # 2) F1/F2 系（B1 では購入フラグになることがある）
+    cols = [
+        c for c in all_cols
+        if _re.match(r"^F[12]_\d+$", c)
+        and not c.endswith("_FA")
+        and not c.endswith("_NA")
+        and c not in {"F1_c", "F2_c"}
+    ]
+    return sorted(cols, key=lambda x: (x.split("_")[0], int(x.split("_")[1])))
+
+
+def _detect_route_columns(all_cols: list[str]) -> list[str]:
+    import re as _re
+
+    visit_cols = sorted(
+        [c for c in all_cols if _re.match(r"^C1_\d+$", c)],
+        key=lambda c: int(c.split("_")[1]),
+    )
+    route_cols: list[str] = []
+    if "C1_入国" in all_cols:
+        route_cols.append("C1_入国")
+    route_cols.extend(visit_cols[:13])
+    if "C1_出国" in all_cols:
+        route_cols.append("C1_出国")
+    return route_cols
+
+
+def _is_valid_route_value(v: object) -> bool:
+    if v is None:
+        return False
+    s = str(v).strip()
+    if not s:
+        return False
+    return s not in {"-99", "-98", "None", "nan", "NaN", "非該当"}
+
+
+def _to_float_or_none(v: object) -> Optional[float]:
+    if v is None:
+        return None
+    try:
+        return float(v)
+    except Exception:
+        return None
 
 
 # ──────────────────────────────────────────────────────────────
@@ -102,11 +199,11 @@ def get_filters():
 
 @router.get("/trends")
 def get_trends(
-    survey_year:    list[str] | None = Query(default=None),
-    survey_quarter: list[str] | None = Query(default=None),
-    nationality:    list[str] | None = Query(default=None),
-    visit_count:    list[str] | None = Query(default=None),
-    purpose:        list[str] | None = Query(default=None),
+    survey_year:    Optional[List[str]] = Query(default=None),
+    survey_quarter: Optional[List[str]] = Query(default=None),
+    nationality:    Optional[List[str]] = Query(default=None),
+    visit_count:    Optional[List[str]] = Query(default=None),
+    purpose:        Optional[List[str]] = Query(default=None),
 ):
     """
     時系列データを返す。
@@ -163,12 +260,12 @@ def get_trends(
 
 @router.get("/expenditure")
 def get_expenditure(
-    survey_year:    list[str] | None = Query(default=None),
-    survey_quarter: list[str] | None = Query(default=None),
-    nationality:    list[str] | None = Query(default=None),
-    visit_count:    list[str] | None = Query(default=None),
-    purpose:        list[str] | None = Query(default=None),
-    category:       str | None       = Query(default=None, description="ドリルダウン対象大費目 (e.g. F_e=買物代)"),
+    survey_year:    Optional[List[str]] = Query(default=None),
+    survey_quarter: Optional[List[str]] = Query(default=None),
+    nationality:    Optional[List[str]] = Query(default=None),
+    visit_count:    Optional[List[str]] = Query(default=None),
+    purpose:        Optional[List[str]] = Query(default=None),
+    category:       Optional[str]       = Query(default=None, description="ドリルダウン対象大費目 (e.g. F_e=買物代)"),
 ):
     """
     費目別消費構造を返す。
@@ -280,18 +377,565 @@ def _detect_spending_cols(all_cols: list[str]) -> dict[str, str]:
 
 
 # ──────────────────────────────────────────────────────────────
+# /api/analysis/co-occurrence
+# ──────────────────────────────────────────────────────────────
+
+@router.get("/analysis/co-occurrence")
+def get_co_occurrence_network(
+    segment_name:    str,
+    survey_year:     Optional[List[str]] = Query(default=None),
+    survey_quarter:  Optional[List[str]] = Query(default=None),
+    nationality:     Optional[List[str]] = Query(default=None),
+    visit_count:     Optional[List[str]] = Query(default=None),
+    purpose:         Optional[List[str]] = Query(default=None),
+    min_pair_count:  int              = Query(default=2, ge=1, le=100),
+    top_n_pairs:     int              = Query(default=120, ge=10, le=1000),
+):
+    """
+    セグメント内の詳細消費品目の共起ネットワークを返す。
+    - nodes: 品目ノードと出現回数
+    - edges: 同時購入された品目ペアと共起回数
+    """
+    _parquet_exists(A1_PARQUET)
+    rules = load_rules()
+    case_when = build_case_when(rules)
+    filter_clause = _build_filter_clause(
+        survey_year, survey_quarter, nationality, visit_count, purpose
+    )
+    con = get_connection()
+    a1_cols = _get_parquet_columns(con, A1_PARQUET)
+    item_cols = _detect_cooccurrence_item_columns(a1_cols)
+
+    use_b1_join = False
+    join_candidates = ["番号", "調査回"]
+    join_keys: list[str] = []
+    b1_item_cols: list[str] = []
+    if not item_cols and B1_PARQUET.exists():
+        b1_cols = _get_parquet_columns(con, B1_PARQUET)
+        b1_item_cols = _detect_cooccurrence_item_columns(b1_cols)
+        join_keys = [k for k in join_candidates if k in a1_cols and k in b1_cols]
+        if b1_item_cols and join_keys:
+            item_cols = b1_item_cols
+            use_b1_join = True
+
+    if not item_cols:
+        raise HTTPException(status_code=404, detail="共起分析対象の明細品目列が見つかりません（A1/B1スキーマ不一致）。")
+
+    if use_b1_join:
+        safe_segment = segment_name.replace("'", "''")
+        a1_path = str(A1_PARQUET).replace("'", "''")
+        b1_path = str(B1_PARQUET).replace("'", "''")
+        join_on = " AND ".join(
+            f"a.{_quote_ident(k)} = b.{_quote_ident(k)}"
+            for k in join_keys
+        )
+        values_sql = ",\n                ".join(
+            f"('{c.replace(chr(39), chr(39) * 2)}', TRY_CAST({_quote_ident(c)} AS DOUBLE))"
+            for c in item_cols
+        )
+        base_cte = f"""
+    WITH a_base AS (
+        SELECT
+            {", ".join(_quote_ident(k) for k in join_keys)},
+            {case_when}
+        FROM read_parquet('{a1_path}')
+        {filter_clause}
+    ),
+    b_base AS (
+        SELECT
+            {", ".join(_quote_ident(k) for k in join_keys)},
+            {", ".join(_quote_ident(c) for c in item_cols)}
+        FROM read_parquet('{b1_path}')
+    ),
+    base AS (
+        SELECT
+            ROW_NUMBER() OVER () AS respondent_id,
+            a.visitor_group,
+            {", ".join(f"b.{_quote_ident(c)} AS {_quote_ident(c)}" for c in item_cols)}
+        FROM a_base a
+        INNER JOIN b_base b
+            ON {join_on}
+    ),
+    segment_base AS (
+        SELECT *
+        FROM base
+        WHERE visitor_group = '{safe_segment}'
+    ),
+    purchased AS (
+        SELECT
+            respondent_id,
+            v.item_name
+        FROM segment_base
+        CROSS JOIN LATERAL (
+            VALUES
+                {values_sql}
+        ) AS v(item_name, item_value)
+        WHERE v.item_value IS NOT NULL
+          AND v.item_value > 0
+    )
+        """
+        edge_sql = base_cte + f"""
+    , pair_counts AS (
+        SELECT
+            a.item_name AS source,
+            b.item_name AS target,
+            COUNT(*) AS co_count
+        FROM purchased a
+        INNER JOIN purchased b
+            ON a.respondent_id = b.respondent_id
+           AND a.item_name < b.item_name
+        GROUP BY a.item_name, b.item_name
+        HAVING COUNT(*) >= {max(1, int(min_pair_count))}
+    )
+    SELECT
+        source,
+        target,
+        co_count
+    FROM pair_counts
+    ORDER BY co_count DESC, source, target
+    LIMIT {max(1, int(top_n_pairs))}
+        """
+        node_sql = base_cte + """
+    SELECT
+        item_name,
+        COUNT(*) AS purchase_count
+    FROM purchased
+    GROUP BY item_name
+    ORDER BY purchase_count DESC, item_name
+        """
+    else:
+        edge_sql = build_cooccurrence_sql(
+            parquet_path=str(A1_PARQUET),
+            case_when_sql=case_when,
+            filter_clause=filter_clause,
+            segment_name=segment_name,
+            item_columns=item_cols,
+            min_pair_count=min_pair_count,
+            top_n_pairs=top_n_pairs,
+        )
+
+        values_sql = ",\n                ".join(
+            f"('{c.replace(chr(39), chr(39) * 2)}', TRY_CAST({_quote_ident(c)} AS DOUBLE))"
+            for c in item_cols
+        )
+        safe_segment = segment_name.replace("'", "''")
+        node_sql = f"""
+    WITH base AS (
+        SELECT
+            ROW_NUMBER() OVER () AS respondent_id,
+            {case_when},
+            {", ".join(_quote_ident(c) for c in item_cols)}
+        FROM read_parquet('{A1_PARQUET}')
+        {filter_clause}
+    ),
+    segment_base AS (
+        SELECT *
+        FROM base
+        WHERE visitor_group = '{safe_segment}'
+    ),
+    purchased AS (
+        SELECT
+            respondent_id,
+            v.item_name
+        FROM segment_base
+        CROSS JOIN LATERAL (
+            VALUES
+                {values_sql}
+        ) AS v(item_name, item_value)
+        WHERE v.item_value IS NOT NULL
+          AND v.item_value > 0
+    )
+    SELECT
+        item_name,
+        COUNT(*) AS purchase_count
+    FROM purchased
+    GROUP BY item_name
+    ORDER BY purchase_count DESC, item_name
+        """
+
+    try:
+        edges_df = con.execute(edge_sql).fetchdf()
+        nodes_df = con.execute(node_sql).fetchdf()
+    except Exception as e:
+        logger.error("co-occurrence SQL error: %s\nedge_sql: %s", e, edge_sql)
+        raise HTTPException(status_code=500, detail=str(e))
+
+    if nodes_df.empty:
+        return {"nodes": [], "edges": []}
+
+    return {
+        "nodes": [
+            {
+                "id": str(r["item_name"]),
+                "label": str(r["item_name"]),
+                "count": int(r["purchase_count"]),
+            }
+            for _, r in nodes_df.iterrows()
+        ],
+        "edges": [
+            {
+                "source": str(r["source"]),
+                "target": str(r["target"]),
+                "count": int(r["co_count"]),
+            }
+            for _, r in edges_df.iterrows()
+        ],
+    }
+
+
+# ──────────────────────────────────────────────────────────────
+# /api/analysis/persona-sample
+# ──────────────────────────────────────────────────────────────
+
+@router.get("/analysis/persona-sample")
+def get_persona_sample(
+    segment_name:    str,
+    survey_year:     Optional[List[str]] = Query(default=None),
+    survey_quarter:  Optional[List[str]] = Query(default=None),
+    nationality:     Optional[List[str]] = Query(default=None),
+    visit_count:     Optional[List[str]] = Query(default=None),
+    purpose:         Optional[List[str]] = Query(default=None),
+    sample_size:     int              = Query(default=5, ge=1, le=20),
+):
+    """
+    セグメント内の個票をランダム抽出し、
+    属性・費目別実額・入出国を含む移動ルート配列を返す。
+    """
+    _parquet_exists(A1_PARQUET)
+    rules = load_rules()
+    case_when = build_case_when(rules)
+    filter_clause = _build_filter_clause(
+        survey_year, survey_quarter, nationality, visit_count, purpose
+    )
+    con = get_connection()
+
+    a1_cols = _get_parquet_columns(con, A1_PARQUET)
+    b1_exists = B1_PARQUET.exists()
+    b1_cols = _get_parquet_columns(con, B1_PARQUET) if b1_exists else []
+
+    attribute_cols = _detect_attribute_columns(a1_cols)
+    expenditure_cols = _detect_expenditure_columns(a1_cols)
+
+    join_candidates = ["番号", "調査回"]
+    join_keys = [k for k in join_candidates if k in a1_cols and k in b1_cols]
+
+    if not expenditure_cols:
+        raise HTTPException(status_code=404, detail="費目別実額列（F_a〜F_f / F1_* / F2_*）が見つかりません。")
+
+    route_cols = _detect_route_columns(b1_cols) if b1_cols else _detect_route_columns(a1_cols)
+    b1_path: Optional[str] = str(B1_PARQUET) if (b1_exists and route_cols and join_keys) else None
+    if b1_path is None and not route_cols:
+        # ルート列が両方にない場合は空配列で返す
+        route_cols = []
+
+    sql = build_persona_sample_sql(
+        a1_parquet_path=str(A1_PARQUET),
+        b1_parquet_path=b1_path,
+        case_when_sql=case_when,
+        filter_clause=filter_clause,
+        segment_name=segment_name,
+        sample_size=sample_size,
+        attribute_columns=attribute_cols,
+        expenditure_columns=expenditure_cols,
+        route_columns=route_cols,
+        join_keys=join_keys,
+    )
+
+    try:
+        df = con.execute(sql).fetchdf()
+    except Exception as e:
+        logger.error("persona-sample SQL error: %s\nSQL: %s", e, sql)
+        raise HTTPException(status_code=500, detail=str(e))
+
+    if df.empty:
+        return {"segment_name": segment_name, "sample_size": 0, "records": []}
+
+    records: list[dict] = []
+    for _, row in df.iterrows():
+        attributes = {c: row[c] for c in attribute_cols if c in row and row[c] is not None}
+        expenditures = {
+            c: _to_float_or_none(row[c])
+            for c in expenditure_cols
+            if (
+                c in row
+                and _to_float_or_none(row[c]) is not None
+                and (_to_float_or_none(row[c]) or 0) > 0
+            )
+        }
+        route = [str(row[c]) for c in route_cols if c in row and _is_valid_route_value(row[c])]
+
+        record = {
+            "nationality": row.get("国籍･地域_c") if "国籍･地域_c" in row else None,
+            "age_group": row.get("性年代") if "性年代" in row else (row.get("E1") if "E1" in row else None),
+            "visit_count": row.get("A3") if "A3" in row else None,
+            "attributes": attributes,
+            "expenditures": expenditures,
+            "route": route,
+        }
+        if join_keys:
+            record["record_keys"] = {k: row[k] for k in join_keys if k in row}
+        records.append(record)
+
+    return {
+        "segment_name": segment_name,
+        "sample_size": len(records),
+        "records": records,
+    }
+
+
+# ──────────────────────────────────────────────────────────────
+# /api/analysis/join-match-rate
+# ──────────────────────────────────────────────────────────────
+
+@router.get("/analysis/join-match-rate")
+def get_join_match_rate(
+    survey_year:     Optional[List[str]] = Query(default=None),
+    survey_quarter:  Optional[List[str]] = Query(default=None),
+    nationality:     Optional[List[str]] = Query(default=None),
+    visit_count:     Optional[List[str]] = Query(default=None),
+    purpose:         Optional[List[str]] = Query(default=None),
+):
+    """
+    A1-B1 の結合キー一致率を返す。
+
+    - 全体一致率
+    - visitor_group（セグメント）別一致率
+    - survey_year / survey_quarter 別一致率
+    """
+    _parquet_exists(A1_PARQUET)
+    _parquet_exists(B1_PARQUET)
+
+    con = get_connection()
+    a1_cols = _get_parquet_columns(con, A1_PARQUET)
+    b1_cols = _get_parquet_columns(con, B1_PARQUET)
+
+    join_candidates = ["番号", "調査回"]
+    join_keys = [k for k in join_candidates if k in a1_cols and k in b1_cols]
+    if not join_keys:
+        raise HTTPException(status_code=404, detail="A1/B1で共通の結合キーが見つかりません。")
+
+    rules = load_rules()
+    case_when = build_case_when(rules)
+    filter_clause = _build_filter_clause(
+        survey_year, survey_quarter, nationality, visit_count, purpose
+    )
+
+    join_on = " AND ".join(
+        f"a.{_quote_ident(k)} = b.{_quote_ident(k)}"
+        for k in join_keys
+    )
+
+    # A1 側をキー単位で正規化（重複キーは1件に圧縮）
+    a_key_cols = ", ".join(_quote_ident(k) for k in join_keys)
+    sql_common = f"""
+    WITH a_base AS (
+        SELECT
+            {a_key_cols},
+            {case_when},
+            CAST(survey_year AS VARCHAR) AS survey_year,
+            CAST(survey_quarter AS VARCHAR) AS survey_quarter
+        FROM read_parquet('{A1_PARQUET}')
+        {filter_clause}
+    ),
+    a_keys AS (
+        SELECT
+            {a_key_cols},
+            ANY_VALUE(visitor_group) AS visitor_group,
+            ANY_VALUE(survey_year) AS survey_year,
+            ANY_VALUE(survey_quarter) AS survey_quarter
+        FROM a_base
+        GROUP BY {a_key_cols}
+    ),
+    b_keys AS (
+        SELECT DISTINCT {a_key_cols}
+        FROM read_parquet('{B1_PARQUET}')
+    ),
+    matched AS (
+        SELECT
+            a.*,
+            CASE WHEN b.{_quote_ident(join_keys[0])} IS NULL THEN 0 ELSE 1 END AS matched
+        FROM a_keys a
+        LEFT JOIN b_keys b
+          ON {join_on}
+    )
+    """
+
+    summary_sql = sql_common + """
+    SELECT
+        COUNT(*) AS a1_unique_keys,
+        SUM(matched) AS matched_keys,
+        ROUND(100.0 * SUM(matched) / NULLIF(COUNT(*), 0), 2) AS match_rate_pct
+    FROM matched
+    """
+
+    by_segment_sql = sql_common + """
+    SELECT
+        visitor_group,
+        COUNT(*) AS a1_unique_keys,
+        SUM(matched) AS matched_keys,
+        ROUND(100.0 * SUM(matched) / NULLIF(COUNT(*), 0), 2) AS match_rate_pct
+    FROM matched
+    GROUP BY visitor_group
+    ORDER BY match_rate_pct ASC, a1_unique_keys DESC
+    """
+
+    by_wave_sql = sql_common + """
+    SELECT
+        survey_year,
+        survey_quarter,
+        COUNT(*) AS a1_unique_keys,
+        SUM(matched) AS matched_keys,
+        ROUND(100.0 * SUM(matched) / NULLIF(COUNT(*), 0), 2) AS match_rate_pct
+    FROM matched
+    GROUP BY survey_year, survey_quarter
+    ORDER BY survey_year, survey_quarter
+    """
+
+    combo_key_sets: list[list[str]] = []
+    if "番号" in a1_cols and "番号" in b1_cols:
+        combo_key_sets.append(["番号"])
+    if all(k in a1_cols and k in b1_cols for k in ["番号", "調査回"]):
+        combo_key_sets.append(["番号", "調査回"])
+    if all(k in a1_cols and k in b1_cols for k in ["番号", "調査回", "調査種別"]):
+        combo_key_sets.append(["番号", "調査回", "調査種別"])
+
+    combo_rates: list[dict] = []
+    for keys in combo_key_sets:
+        kcols = ", ".join(_quote_ident(k) for k in keys)
+        join_expr = " AND ".join(
+            f"a.{_quote_ident(k)} = b.{_quote_ident(k)}"
+            for k in keys
+        )
+        combo_sql = f"""
+        WITH a_keys AS (
+            SELECT DISTINCT {kcols}
+            FROM read_parquet('{A1_PARQUET}')
+        ),
+        b_keys AS (
+            SELECT DISTINCT {kcols}
+            FROM read_parquet('{B1_PARQUET}')
+        )
+        SELECT
+            COUNT(*) AS a1_unique_keys,
+            SUM(CASE WHEN b.{_quote_ident(keys[0])} IS NULL THEN 0 ELSE 1 END) AS matched_keys,
+            ROUND(
+                100.0 * SUM(CASE WHEN b.{_quote_ident(keys[0])} IS NULL THEN 0 ELSE 1 END)
+                / NULLIF(COUNT(*), 0),
+                2
+            ) AS match_rate_pct
+        FROM a_keys a
+        LEFT JOIN b_keys b
+          ON {join_expr}
+        """
+        cdf = con.execute(combo_sql).fetchdf()
+        if cdf.empty:
+            combo_rates.append({
+                "keys": keys,
+                "a1_unique_keys": 0,
+                "matched_keys": 0,
+                "match_rate_pct": 0.0,
+            })
+        else:
+            c = cdf.iloc[0].to_dict()
+            combo_rates.append({
+                "keys": keys,
+                "a1_unique_keys": int(c.get("a1_unique_keys", 0) or 0),
+                "matched_keys": int(c.get("matched_keys", 0) or 0),
+                "match_rate_pct": float(c.get("match_rate_pct", 0) or 0),
+            })
+
+    type_distribution = {"a1": [], "b1": []}
+    if "調査種別" in a1_cols and "調査種別" in b1_cols:
+        a1_type_sql = f"""
+        SELECT CAST("調査種別" AS VARCHAR) AS value, COUNT(*) AS cnt
+        FROM read_parquet('{A1_PARQUET}')
+        GROUP BY 1
+        ORDER BY cnt DESC, value
+        LIMIT 10
+        """
+        b1_type_sql = f"""
+        SELECT CAST("調査種別" AS VARCHAR) AS value, COUNT(*) AS cnt
+        FROM read_parquet('{B1_PARQUET}')
+        GROUP BY 1
+        ORDER BY cnt DESC, value
+        LIMIT 10
+        """
+        a1_type_df = con.execute(a1_type_sql).fetchdf()
+        b1_type_df = con.execute(b1_type_sql).fetchdf()
+        type_distribution = {
+            "a1": [
+                {"value": str(r["value"]), "count": int(r["cnt"])}
+                for _, r in a1_type_df.iterrows()
+            ],
+            "b1": [
+                {"value": str(r["value"]), "count": int(r["cnt"])}
+                for _, r in b1_type_df.iterrows()
+            ],
+        }
+
+    try:
+        summary_df = con.execute(summary_sql).fetchdf()
+        by_segment_df = con.execute(by_segment_sql).fetchdf()
+        by_wave_df = con.execute(by_wave_sql).fetchdf()
+    except Exception as e:
+        logger.error("join-match-rate SQL error: %s", e)
+        raise HTTPException(status_code=500, detail=str(e))
+
+    summary = (
+        summary_df.iloc[0].to_dict() if not summary_df.empty else {
+            "a1_unique_keys": 0,
+            "matched_keys": 0,
+            "match_rate_pct": 0,
+        }
+    )
+
+    return {
+        "join_keys": join_keys,
+        "summary": {
+            "a1_unique_keys": int(summary.get("a1_unique_keys", 0) or 0),
+            "matched_keys": int(summary.get("matched_keys", 0) or 0),
+            "unmatched_keys": int((summary.get("a1_unique_keys", 0) or 0) - (summary.get("matched_keys", 0) or 0)),
+            "match_rate_pct": float(summary.get("match_rate_pct", 0) or 0),
+        },
+        "by_segment": [
+            {
+                "visitor_group": str(r["visitor_group"]),
+                "a1_unique_keys": int(r["a1_unique_keys"]),
+                "matched_keys": int(r["matched_keys"]),
+                "unmatched_keys": int(r["a1_unique_keys"] - r["matched_keys"]),
+                "match_rate_pct": float(r["match_rate_pct"]),
+            }
+            for _, r in by_segment_df.iterrows()
+        ],
+        "by_wave": [
+            {
+                "survey_year": str(r["survey_year"]),
+                "survey_quarter": str(r["survey_quarter"]),
+                "a1_unique_keys": int(r["a1_unique_keys"]),
+                "matched_keys": int(r["matched_keys"]),
+                "unmatched_keys": int(r["a1_unique_keys"] - r["matched_keys"]),
+                "match_rate_pct": float(r["match_rate_pct"]),
+            }
+            for _, r in by_wave_df.iterrows()
+        ],
+        "combo_rates": combo_rates,
+        "type_distribution": type_distribution,
+    }
+
+
+# ──────────────────────────────────────────────────────────────
 # /api/sankey
 # ──────────────────────────────────────────────────────────────
 
 @router.get("/sankey")
 def get_sankey(
-    survey_year:    list[str] | None = Query(default=None),
-    survey_quarter: list[str] | None = Query(default=None),
-    nationality:    list[str] | None = Query(default=None),
-    visit_count:    list[str] | None = Query(default=None),
-    purpose:        list[str] | None = Query(default=None),
+    survey_year:    Optional[List[str]] = Query(default=None),
+    survey_quarter: Optional[List[str]] = Query(default=None),
+    nationality:    Optional[List[str]] = Query(default=None),
+    visit_count:    Optional[List[str]] = Query(default=None),
+    purpose:        Optional[List[str]] = Query(default=None),
     top_n:          int              = Query(default=30, description="上位 N 経路"),
-    focus_node:     str | None       = Query(default=None, description="このノードを通過する経路のみ返す"),
+    focus_node:     Optional[str]       = Query(default=None, description="このノードを通過する経路のみ返す"),
 ):
     """
     Sankey ダイアグラム用の経路データを返す。
@@ -461,9 +1105,9 @@ def _sankey_fallback(con: duckdb.DuckDBPyConnection, filter_clause: str, top_n: 
 
 @router.get("/senshu-flow")
 def get_senshu_flow(
-    survey_year:    list[str] | None = Query(default=None),
-    survey_quarter: list[str] | None = Query(default=None),
-    nationality:    list[str] | None = Query(default=None),
+    survey_year:    Optional[List[str]] = Query(default=None),
+    survey_quarter: Optional[List[str]] = Query(default=None),
+    nationality:    Optional[List[str]] = Query(default=None),
     top_n:          int              = Query(default=15),
 ):
     """
@@ -570,9 +1214,9 @@ def get_senshu_flow(
 
 @router.get("/segments")
 def get_segment_summary(
-    survey_year:    list[str] | None = Query(default=None),
-    survey_quarter: list[str] | None = Query(default=None),
-    nationality:    list[str] | None = Query(default=None),
+    survey_year:    Optional[List[str]] = Query(default=None),
+    survey_quarter: Optional[List[str]] = Query(default=None),
+    nationality:    Optional[List[str]] = Query(default=None),
 ):
     """各 visitor_group の加重件数サマリを返す。"""
     _parquet_exists(A1_PARQUET)

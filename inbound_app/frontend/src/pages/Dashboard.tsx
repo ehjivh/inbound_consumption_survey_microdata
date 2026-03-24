@@ -4,12 +4,22 @@
  */
 
 import { useEffect, useState, useCallback } from 'react'
-import { api, TrendRow, ExpenditureRow, SankeyData, SenshuFlowData } from '@/api/client'
+import {
+  api,
+  TrendRow,
+  ExpenditureRow,
+  SankeyData,
+  SenshuFlowData,
+  CoOccurrenceData,
+  PersonaSampleRecord,
+} from '@/api/client'
 import { useStore } from '@/store/useStore'
 import TrendChart from '@/components/charts/TrendChart'
 import ExpenditureChart, { TreemapChart } from '@/components/charts/ExpenditureChart'
 import SankeyChart from '@/components/charts/SankeyChart'
 import SenshuFlowChart from '@/components/charts/SenshuFlowChart'
+import ExpenditureNetwork from '@/components/charts/ExpenditureNetwork'
+import PersonaCardView from '@/components/PersonaCardView'
 
 type MetricKey = 'avg_expenditure' | 'avg_nights'
 
@@ -27,6 +37,10 @@ export default function Dashboard() {
   const [drillSankeyLoad, setDrillSankeyLoad] = useState(false)
   const [metric,          setMetric]          = useState<MetricKey>('avg_expenditure')
   const [drillSegment,    setDrillSegment]    = useState<string | null>(null)
+  const [selectedSegment, setSelectedSegment] = useState<string>('その他')
+  const [coOccurrence,    setCoOccurrence]    = useState<CoOccurrenceData>({ nodes: [], edges: [] })
+  const [personaRecords,  setPersonaRecords]  = useState<PersonaSampleRecord[]>([])
+  const [microLoading,    setMicroLoading]    = useState(false)
 
   const fetch = useCallback(async () => {
     setLoading(true)
@@ -45,6 +59,12 @@ export default function Dashboard() {
       setExpenditure(e)
       setSankey(s)
       setSenshuFlow(sf)
+
+      const segmentCandidates = [...new Set(t.map(r => r.visitor_group).filter(Boolean))]
+      if (segmentCandidates.length > 0 && !segmentCandidates.includes(selectedSegment)) {
+        setSelectedSegment(segmentCandidates[0])
+      }
+
       // フィルタ変更時はドリルダウンをリセット
       setFocusNode(null)
       setDrillSankey(null)
@@ -53,9 +73,36 @@ export default function Dashboard() {
     } finally {
       setLoading(false)
     }
-  }, [filters, setGlobalError])
+  }, [filters, selectedSegment, setGlobalError])
 
   useEffect(() => { fetch() }, [fetch])
+
+  useEffect(() => {
+    const params = Object.fromEntries(
+      Object.entries(filters).filter(([, v]) => v.length > 0)
+    ) as Record<string, string[]>
+
+    if (!selectedSegment) {
+      setCoOccurrence({ nodes: [], edges: [] })
+      setPersonaRecords([])
+      return
+    }
+
+    const run = async () => {
+      setMicroLoading(true)
+      try {
+        const [co, ps] = await Promise.all([
+          api.getCoOccurrence(params, selectedSegment).catch(() => ({ nodes: [], edges: [] })),
+          api.getPersonaSample(params, selectedSegment, 5).catch(() => ({ records: [] })),
+        ])
+        setCoOccurrence(co)
+        setPersonaRecords(ps.records ?? [])
+      } finally {
+        setMicroLoading(false)
+      }
+    }
+    run()
+  }, [filters, selectedSegment])
 
   // ドリルダウン（既存の支出データをそのままTreemapに渡す）
   const handleCatClick = (cat: string, seg?: string) => {
@@ -197,6 +244,43 @@ export default function Dashboard() {
           ? <SenshuFlowChart data={senshuFlow} />
           : <EmptyState label="B1調査データをアップロードしてください" />
         }
+      </section>
+
+      {/* ミクロ分析 */}
+      <section className="card space-y-4">
+        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold text-gray-700 mb-1">🧩 ミクロ消費パターン分析</h2>
+            <p className="text-xs text-gray-400">共起ネットワークと個票サンプルで、具体的な消費行動を可視化</p>
+          </div>
+          <div className="flex items-center gap-2">
+            <label className="text-xs text-gray-600">対象セグメント:</label>
+            <select
+              className="input w-56 text-xs"
+              value={selectedSegment}
+              onChange={(e) => setSelectedSegment(e.target.value)}
+            >
+              {[...new Set(trends.map(r => r.visitor_group))].map((seg) => (
+                <option key={seg} value={seg}>{seg}</option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 2xl:grid-cols-2 gap-6">
+          <section className="rounded-xl border border-slate-200 p-3">
+            <h3 className="text-xs font-semibold text-slate-700 mb-2">品目間の共起ネットワーク</h3>
+            <ExpenditureNetwork
+              data={coOccurrence}
+              title={`${selectedSegment} の同時購入ネットワーク`}
+            />
+          </section>
+
+          <section className="rounded-xl border border-slate-200 p-3">
+            <h3 className="text-xs font-semibold text-slate-700 mb-2">個票ペルソナ（ランダム5件）</h3>
+            <PersonaCardView records={personaRecords} loading={microLoading} />
+          </section>
+        </div>
       </section>
     </div>
   )

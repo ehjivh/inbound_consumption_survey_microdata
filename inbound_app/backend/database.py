@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+from typing import Optional
 
 import duckdb
 
@@ -32,7 +33,7 @@ def get_connection() -> duckdb.DuckDBPyConnection:
     return con
 
 
-def get_persistent_connection(db_path: Path | None = None) -> duckdb.DuckDBPyConnection:
+def get_persistent_connection(db_path: Optional[Path] = None) -> duckdb.DuckDBPyConnection:
     """永続 DuckDB 接続を返す。"""
     if db_path is None:
         db_path = DATA_DIR / "survey.duckdb"
