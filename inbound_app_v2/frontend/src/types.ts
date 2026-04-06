@@ -1,0 +1,102 @@
+export type GlobalFilters = {
+  survey_rounds: string[]
+  nationalities: string[]
+  entry_ports: string[]
+  exit_ports: string[]
+  prefectures: string[]
+}
+
+export type StatusResponse = {
+  ready: boolean
+  rows: number
+  columns: number
+  file_count: number
+  files: string[]
+  message: string
+}
+
+export type FilterOptionsResponse = {
+  survey_rounds: string[]
+  nationalities: string[]
+  entry_ports: string[]
+  exit_ports: string[]
+  prefectures: string[]
+}
+
+export type FlowResponse = {
+  nodes: Array<{ name: string }>
+  links: Array<{ source: number; target: number; value: number; source_name: string; target_name: string }>
+  records: number
+}
+
+export type SpendingRow = {
+  group: string
+  respondents: number
+  宿泊費: number
+  飲食費: number
+  交通費: number
+  娯楽等サービス費: number
+  買物代: number
+  総消費額: number
+  平均消費額: number
+}
+
+export type SpendingResponse = {
+  records: number
+  items: SpendingRow[]
+}
+
+export type SatisfactionReason = {
+  reason_key: string
+  reason: string
+  count: number
+}
+
+export type SatisfactionGroup = {
+  group: string
+  respondents: number
+  reasons: SatisfactionReason[]
+}
+
+export type SatisfactionResponse = {
+  groups: SatisfactionGroup[]
+  top_reasons: SatisfactionReason[]
+  records: number
+}
+
+export type TimeSeriesRow = {
+  period: string
+  year: number | null
+  quarter: number | null
+  survey_round_label: string | null
+  訪問者数: number
+  平均消費額: number
+  総消費額: number
+  平均満足度指標: number | null
+}
+
+export type TimeSeriesResponse = {
+  records: number
+  items: TimeSeriesRow[]
+}
+
+export type AttributeCount = {
+  age?: string
+  gender?: string
+  sex_age?: string
+  count: number
+}
+
+export type AttributesResponse = {
+  records: number
+  sex_age: AttributeCount[]
+  gender: AttributeCount[]
+  age: AttributeCount[]
+}
+
+export type DrilldownRow = Record<string, unknown>
+
+export type DrilldownResponse = {
+  records: number
+  rows: DrilldownRow[]
+}

@@ -1,0 +1,157 @@
+# インバウンド消費動向調査 可視化アプリ v2
+
+本ディレクトリは、要件定義書に基づいて新規実装した独立版アプリです。
+既存ディレクトリの実装には依存していません。
+
+- raw フォルダ: 取り込み対象となる個票 CSV の配置例
+- metadata フォルダ: メタデータ JSON の例（未アップロード時のデフォルト）
+
+## 1. 技術構成
+
+- バックエンド: FastAPI + Polars
+- フロントエンド: React + TypeScript + Vite + ECharts
+- 動作形態: ローカル環境内で完結（外部送信なし）
+
+## 2. ディレクトリ構成
+
+- backend
+  - app/main.py: FastAPI エントリポイント
+  - app/datastore.py: CSV 統合、クレンジング、集計ロジック
+  - app/routers: API ルーター
+  - requirements.txt: Python 依存
+- frontend
+  - src/App.tsx: ダッシュボード UI
+  - src/api.ts: API クライアント
+  - src/styles.css: スタイル
+  - package.json: Node 依存
+- metadata
+  - inbound_survey_metadata.json
+  - places.json
+  - prefectures.json
+- raw
+  - 四半期別の個票 CSV 例
+
+## 3. セットアップ
+
+前提:
+- Python 3.10 以上
+- Node.js 18 以上
+
+### 3.1 バックエンド依存インストール
+
+```bash
+cd inbound_app_v2/backend
+python -m pip install -r requirements.txt
+```
+
+### 3.2 フロントエンド依存インストール
+
+```bash
+cd inbound_app_v2/frontend
+npm install
+```
+
+## 4. 起動方法
+
+### 4.1 バックエンド起動
+
+```bash
+cd inbound_app_v2/backend
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+### 4.2 フロントエンド起動
+
+別ターミナルで実行:
+
+```bash
+cd inbound_app_v2/frontend
+npm run dev
+```
+
+ブラウザで以下を開く:
+- http://127.0.0.1:5173
+
+## 5. API 接続設定
+
+フロントエンドは開発時、Vite の `/api` プロキシ経由で `http://127.0.0.1:8000` に接続します（CORS回避）。
+接続先を明示的に変更する場合は `frontend/.env.local` を作成して以下を指定します。
+
+```dotenv
+VITE_API_BASE_URL=http://127.0.0.1:8000
+```
+
+## 6. データ投入手順
+
+### 6.1 raw フォルダ一括読み込み
+
+画面上の「raw フォルダを読み込む」を押すと、`inbound_app_v2/raw` 配下の CSV（変数リスト除く）を自動読み込みします。
+
+### 6.2 任意ファイルアップロード
+
+画面上で複数 CSV を選択してアップロード可能です。
+必要に応じて以下 JSON を同時アップロードできます。
+
+- inbound_survey_metadata
+- places
+- prefectures
+
+アップロードしない場合、`inbound_app_v2/metadata` のデフォルトを利用します。
+
+## 7. 機能一覧
+
+- グローバルフィルタ
+  - 調査年・四半期
+  - 国籍・地域
+  - 入国港
+  - 出国港
+  - 訪問先都道府県
+- 観光動態（Sankey）
+  - 入国港起点 / 出国港起点 切り替え
+  - 入国港 → 訪問地（第1、第2...）→ 出国港の段階ルート表示
+- 消費動向分析
+  - 費目別（宿泊費、飲食費、交通費、娯楽等サービス費、買物代）
+  - グラフの費目をクリックして費目別詳細（グループ別合計・1人あたり）を表示
+- 満足度分析
+  - 満足理由の集計と比較
+- 個人属性分析
+  - 性別・年代（性年代）の分布を可視化
+- 時系列推移
+  - 四半期別の訪問者数・平均消費額・満足度指標
+- 個票ドリルダウン
+  - ペルソナ文付きの一覧
+- CSV ダウンロード
+  - 各可視化・ドリルダウン結果を出力
+
+## 8. 主な API
+
+- GET `/api/system/status`
+- POST `/api/data/load-default`
+- POST `/api/data/upload`
+- GET `/api/data/filters`
+- POST `/api/analysis/flow`
+- POST `/api/analysis/spending`
+- POST `/api/analysis/satisfaction`
+- POST `/api/analysis/timeseries`
+- POST `/api/analysis/attributes`
+- POST `/api/analysis/drilldown`
+- POST `/api/export/csv`
+
+## 9. パフォーマンスと運用メモ
+
+- 複数四半期の大容量 CSV は初回ロードに時間を要します。
+- フィルタ結果はメモリ内再集計のため、再ロードなしで切り替え可能です。
+- 完全ローカル処理のため、個票データは外部送信されません。
+
+## 10. トラブルシュート
+
+- バックエンドに接続できない
+  - 8000 ポートで FastAPI が起動しているか確認
+- フロントエンドで API エラー
+  - `VITE_API_BASE_URL` 設定を確認
+- CSV 読み込みが失敗する
+  - 文字コード UTF-8 を推奨
+  - 変数リスト Excel は入力対象外
+- 依存関係エラー
+  - backend: `python -m pip install -r requirements.txt`
+  - frontend: `npm install`

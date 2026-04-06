@@ -1,0 +1,139 @@
+import axios from 'axios'
+import type {
+  AttributesResponse,
+  DrilldownResponse,
+  FilterOptionsResponse,
+  FlowResponse,
+  GlobalFilters,
+  SatisfactionResponse,
+  SpendingResponse,
+  StatusResponse,
+  TimeSeriesResponse
+} from './types'
+
+const fallbackBaseURL = import.meta.env.DEV ? '' : 'http://127.0.0.1:8000'
+const resolvedBaseURL = import.meta.env.VITE_API_BASE_URL ?? fallbackBaseURL
+
+const client = axios.create({
+  baseURL: resolvedBaseURL,
+  timeout: 180000
+})
+
+export async function fetchStatus(): Promise<StatusResponse> {
+  const { data } = await client.get('/api/system/status')
+  return data
+}
+
+export async function loadDefaultData() {
+  const { data } = await client.post('/api/data/load-default')
+  return data
+}
+
+export async function uploadData(
+  csvFiles: File[],
+  metadataFiles?: {
+    inboundSurveyMetadata?: File
+    places?: File
+    prefectures?: File
+  }
+) {
+  const form = new FormData()
+  for (const file of csvFiles) {
+    form.append('csv_files', file)
+  }
+
+  if (metadataFiles?.inboundSurveyMetadata) {
+    form.append('inbound_survey_metadata', metadataFiles.inboundSurveyMetadata)
+  }
+  if (metadataFiles?.places) {
+    form.append('places', metadataFiles.places)
+  }
+  if (metadataFiles?.prefectures) {
+    form.append('prefectures', metadataFiles.prefectures)
+  }
+
+  const { data } = await client.post('/api/data/upload', form, {
+    headers: { 'Content-Type': 'multipart/form-data' }
+  })
+  return data
+}
+
+export async function fetchFilterOptions(): Promise<FilterOptionsResponse> {
+  const { data } = await client.get('/api/data/filters')
+  return data
+}
+
+export async function fetchFlow(filters: GlobalFilters, direction: 'entry' | 'exit'): Promise<FlowResponse> {
+  const { data } = await client.post('/api/analysis/flow', {
+    filters,
+    direction,
+    top_n_links: 120
+  })
+  return data
+}
+
+export async function fetchSpending(
+  filters: GlobalFilters,
+  groupBy: 'nationality' | 'prefecture' | 'survey_round'
+): Promise<SpendingResponse> {
+  const { data } = await client.post('/api/analysis/spending', {
+    filters,
+    group_by: groupBy,
+    top_n: 15
+  })
+  return data
+}
+
+export async function fetchSatisfaction(
+  filters: GlobalFilters,
+  groupBy: 'nationality' | 'prefecture' | 'survey_round'
+): Promise<SatisfactionResponse> {
+  const { data } = await client.post('/api/analysis/satisfaction', {
+    filters,
+    group_by: groupBy,
+    top_n_groups: 8
+  })
+  return data
+}
+
+export async function fetchTimeSeries(filters: GlobalFilters): Promise<TimeSeriesResponse> {
+  const { data } = await client.post('/api/analysis/timeseries', { filters })
+  return data
+}
+
+export async function fetchAttributes(filters: GlobalFilters): Promise<AttributesResponse> {
+  try {
+    const { data } = await client.post('/api/analysis/attributes', {
+      filters,
+      top_n: 12
+    })
+    return data
+  } catch (error) {
+    if (axios.isAxiosError(error)) {
+      return { records: 0, sex_age: [], gender: [], age: [] }
+    }
+    throw error
+  }
+}
+
+export async function fetchDrilldown(filters: GlobalFilters): Promise<DrilldownResponse> {
+  const { data } = await client.post('/api/analysis/drilldown', {
+    filters,
+    conditions: {},
+    limit: 200
+  })
+  return data
+}
+
+export async function downloadReport(
+  report: 'flow' | 'spending' | 'satisfaction' | 'timeseries' | 'drilldown',
+  filters: GlobalFilters,
+  params: Record<string, unknown>
+): Promise<Blob> {
+  const response = await client.post(
+    '/api/export/csv',
+    { report, filters, params },
+    { responseType: 'blob' }
+  )
+  return response.data as Blob
+}

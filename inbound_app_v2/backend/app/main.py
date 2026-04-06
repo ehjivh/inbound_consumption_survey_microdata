@@ -1,0 +1,45 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from .datastore import DataStore
+from .routers.analysis import router as analysis_router
+from .routers.datasets import router as datasets_router
+from .routers.exports import router as exports_router
+from .routers.system import router as system_router
+
+
+def create_app() -> FastAPI:
+    app = FastAPI(
+        title="インバウンド消費動向調査 可視化API",
+        version="0.1.0",
+        description="ローカル完結型のCSV統合・分析API",
+    )
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    project_root = Path(__file__).resolve().parents[2]
+    app.state.store = DataStore(project_root=project_root)
+
+    app.include_router(system_router)
+    app.include_router(datasets_router)
+    app.include_router(analysis_router)
+    app.include_router(exports_router)
+
+    @app.get("/")
+    def root() -> dict[str, str]:
+        return {"message": "インバウンド可視化APIが起動中です"}
+
+    return app
+
+
+app = create_app()
