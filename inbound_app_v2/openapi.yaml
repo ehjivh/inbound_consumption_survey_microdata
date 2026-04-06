@@ -1,0 +1,838 @@
+openapi: 3.0.3
+info:
+  title: インバウンド消費動向調査 可視化API
+  version: 0.1.0
+  description: |
+    ローカル完結型のCSV統合・分析API。
+    FastAPI実装に合わせた詳細仕様です。
+servers:
+  - url: http://127.0.0.1:8000
+    description: Local API server
+
+tags:
+  - name: system
+    description: 稼働状態
+  - name: data
+    description: データロード・フィルタ候補
+  - name: analysis
+    description: 分析API
+  - name: export
+    description: CSV出力
+
+paths:
+  /:
+    get:
+      tags: [system]
+      summary: ルート疎通確認
+      operationId: rootMessage
+      responses:
+        '200':
+          description: 起動メッセージ
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RootMessage'
+              example:
+                message: インバウンド可視化APIが起動中です
+
+  /api/system/status:
+    get:
+      tags: [system]
+      summary: データロード状態取得
+      operationId: getStatus
+      responses:
+        '200':
+          description: 現在の状態
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MetaInfoResponse'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /api/data/load-default:
+    post:
+      tags: [data]
+      summary: rawフォルダ既定CSVを読み込み
+      operationId: loadDefaultData
+      responses:
+        '200':
+          description: 読み込み結果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoadResponse'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /api/data/upload:
+    post:
+      tags: [data]
+      summary: CSV・メタデータをアップロード
+      operationId: uploadData
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required:
+                - csv_files
+              properties:
+                csv_files:
+                  type: array
+                  description: 個票CSVを複数指定
+                  items:
+                    type: string
+                    format: binary
+                inbound_survey_metadata:
+                  type: string
+                  format: binary
+                  description: 任意。未指定時は既定メタデータを利用
+                places:
+                  type: string
+                  format: binary
+                  description: 任意。未指定時は既定メタデータを利用
+                prefectures:
+                  type: string
+                  format: binary
+                  description: 任意。未指定時は既定メタデータを利用
+      responses:
+        '200':
+          description: 読み込み結果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoadResponse'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /api/data/filters:
+    get:
+      tags: [data]
+      summary: フィルタ候補一覧
+      operationId: getFilterOptions
+      responses:
+        '200':
+          description: フィルタ候補
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FilterOptionsResponse'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /api/analysis/flow:
+    post:
+      tags: [analysis]
+      summary: 周遊フロー分析（Sankey）
+      operationId: analyzeFlow
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RouteRequest'
+            example:
+              filters:
+                survey_rounds: []
+                nationalities: []
+                entry_ports: []
+                exit_ports: []
+                prefectures: []
+              direction: entry
+              top_n_links: 120
+      responses:
+        '200':
+          description: フロー分析結果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FlowResponse'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /api/analysis/spending:
+    post:
+      tags: [analysis]
+      summary: 消費分析
+      operationId: analyzeSpending
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SpendingRequest'
+            example:
+              filters:
+                survey_rounds: []
+                nationalities: []
+                entry_ports: []
+                exit_ports: []
+                prefectures: []
+              group_by: nationality
+              top_n: 15
+      responses:
+        '200':
+          description: 消費分析結果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SpendingResponse'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /api/analysis/satisfaction:
+    post:
+      tags: [analysis]
+      summary: 満足度分析
+      operationId: analyzeSatisfaction
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SatisfactionRequest'
+            example:
+              filters:
+                survey_rounds: []
+                nationalities: []
+                entry_ports: []
+                exit_ports: []
+                prefectures: []
+              group_by: nationality
+              top_n_groups: 8
+      responses:
+        '200':
+          description: 満足度分析結果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SatisfactionResponse'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /api/analysis/timeseries:
+    post:
+      tags: [analysis]
+      summary: 時系列推移分析
+      operationId: analyzeTimeSeries
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TimeSeriesRequest'
+            example:
+              filters:
+                survey_rounds: []
+                nationalities: []
+                entry_ports: []
+                exit_ports: []
+                prefectures: []
+      responses:
+        '200':
+          description: 時系列分析結果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TimeSeriesResponse'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /api/analysis/attributes:
+    post:
+      tags: [analysis]
+      summary: 個人属性分析（性年代）
+      operationId: analyzeAttributes
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AttributesRequest'
+            example:
+              filters:
+                survey_rounds: []
+                nationalities: []
+                entry_ports: []
+                exit_ports: []
+                prefectures: []
+              top_n: 12
+      responses:
+        '200':
+          description: 属性分析結果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AttributesResponse'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /api/analysis/drilldown:
+    post:
+      tags: [analysis]
+      summary: 個票ドリルダウン
+      operationId: analyzeDrilldown
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DrilldownRequest'
+            example:
+              filters:
+                survey_rounds: []
+                nationalities: []
+                entry_ports: []
+                exit_ports: []
+                prefectures: []
+              conditions: {}
+              limit: 200
+      responses:
+        '200':
+          description: ドリルダウン結果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DrilldownResponse'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /api/export/csv:
+    post:
+      tags: [export]
+      summary: 集計結果CSV出力
+      operationId: exportCsv
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExportRequest'
+            examples:
+              flow:
+                summary: フローCSV
+                value:
+                  report: flow
+                  filters:
+                    survey_rounds: []
+                    nationalities: []
+                    entry_ports: []
+                    exit_ports: []
+                    prefectures: []
+                  params:
+                    direction: entry
+                    top_n_links: 120
+              spending:
+                summary: 消費CSV
+                value:
+                  report: spending
+                  filters:
+                    survey_rounds: []
+                    nationalities: []
+                    entry_ports: []
+                    exit_ports: []
+                    prefectures: []
+                  params:
+                    group_by: nationality
+                    top_n: 15
+      responses:
+        '200':
+          description: CSVデータ
+          headers:
+            Content-Disposition:
+              description: attachment filename
+              schema:
+                type: string
+          content:
+            text/csv:
+              schema:
+                type: string
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+components:
+  responses:
+    ValidationError:
+      description: バリデーションエラー
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/HTTPValidationError'
+    InternalServerError:
+      description: サーバー内部エラー
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+
+  schemas:
+    RootMessage:
+      type: object
+      required: [message]
+      properties:
+        message:
+          type: string
+
+    ErrorResponse:
+      type: object
+      properties:
+        detail:
+          oneOf:
+            - type: string
+            - type: array
+              items:
+                type: object
+            - type: object
+
+    ValidationErrorItem:
+      type: object
+      required: [loc, msg, type]
+      properties:
+        loc:
+          type: array
+          items:
+            oneOf:
+              - type: string
+              - type: integer
+        msg:
+          type: string
+        type:
+          type: string
+
+    HTTPValidationError:
+      type: object
+      properties:
+        detail:
+          type: array
+          items:
+            $ref: '#/components/schemas/ValidationErrorItem'
+
+    GlobalFilters:
+      type: object
+      properties:
+        survey_rounds:
+          type: array
+          items: { type: string }
+          default: []
+        nationalities:
+          type: array
+          items: { type: string }
+          default: []
+        entry_ports:
+          type: array
+          items: { type: string }
+          default: []
+        exit_ports:
+          type: array
+          items: { type: string }
+          default: []
+        prefectures:
+          type: array
+          items: { type: string }
+          default: []
+
+    RouteRequest:
+      type: object
+      properties:
+        filters:
+          $ref: '#/components/schemas/GlobalFilters'
+        direction:
+          type: string
+          enum: [entry, exit]
+          default: entry
+        top_n_links:
+          type: integer
+          default: 120
+      required: [filters]
+
+    SpendingRequest:
+      type: object
+      properties:
+        filters:
+          $ref: '#/components/schemas/GlobalFilters'
+        group_by:
+          type: string
+          enum: [nationality, prefecture, survey_round]
+          default: nationality
+        top_n:
+          type: integer
+          default: 15
+      required: [filters]
+
+    SatisfactionRequest:
+      type: object
+      properties:
+        filters:
+          $ref: '#/components/schemas/GlobalFilters'
+        group_by:
+          type: string
+          enum: [nationality, prefecture, survey_round]
+          default: nationality
+        top_n_groups:
+          type: integer
+          default: 8
+      required: [filters]
+
+    TimeSeriesRequest:
+      type: object
+      properties:
+        filters:
+          $ref: '#/components/schemas/GlobalFilters'
+      required: [filters]
+
+    AttributesRequest:
+      type: object
+      properties:
+        filters:
+          $ref: '#/components/schemas/GlobalFilters'
+        top_n:
+          type: integer
+          default: 12
+      required: [filters]
+
+    DrilldownRequest:
+      type: object
+      properties:
+        filters:
+          $ref: '#/components/schemas/GlobalFilters'
+        conditions:
+          type: object
+          additionalProperties: true
+          default: {}
+        limit:
+          type: integer
+          default: 200
+      required: [filters]
+
+    ExportRequest:
+      type: object
+      required: [report, filters]
+      properties:
+        report:
+          type: string
+          enum: [flow, spending, satisfaction, timeseries, drilldown]
+        filters:
+          $ref: '#/components/schemas/GlobalFilters'
+        params:
+          type: object
+          additionalProperties: true
+          default: {}
+
+    LoadResponse:
+      type: object
+      required: [loaded, rows, columns, files, message]
+      properties:
+        loaded:
+          type: boolean
+        rows:
+          type: integer
+        columns:
+          type: integer
+        files:
+          type: array
+          items: { type: string }
+        message:
+          type: string
+
+    MetaInfoResponse:
+      type: object
+      required: [ready, rows, columns, file_count, files, message]
+      properties:
+        ready:
+          type: boolean
+        rows:
+          type: integer
+        columns:
+          type: integer
+        file_count:
+          type: integer
+        files:
+          type: array
+          items: { type: string }
+        message:
+          type: string
+
+    FilterOptionsResponse:
+      type: object
+      required: [survey_rounds, nationalities, entry_ports, exit_ports, prefectures]
+      properties:
+        survey_rounds:
+          type: array
+          items: { type: string }
+        nationalities:
+          type: array
+          items: { type: string }
+        entry_ports:
+          type: array
+          items: { type: string }
+        exit_ports:
+          type: array
+          items: { type: string }
+        prefectures:
+          type: array
+          items: { type: string }
+
+    FlowNode:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          description: ステージ付きノード名。形式は NN|ラベル
+
+    FlowLink:
+      type: object
+      required: [source, target, value, source_name, target_name, source_label, target_label]
+      properties:
+        source:
+          type: integer
+        target:
+          type: integer
+        value:
+          type: integer
+        source_name:
+          type: string
+        target_name:
+          type: string
+        source_label:
+          type: string
+        target_label:
+          type: string
+
+    FlowResponse:
+      type: object
+      required: [nodes, links, records]
+      properties:
+        nodes:
+          type: array
+          items:
+            $ref: '#/components/schemas/FlowNode'
+        links:
+          type: array
+          items:
+            $ref: '#/components/schemas/FlowLink'
+        records:
+          type: integer
+
+    SpendingItem:
+      type: object
+      required: [group, respondents, 宿泊費, 飲食費, 交通費, 娯楽等サービス費, 買物代, 総消費額, 平均消費額]
+      properties:
+        group:
+          type: string
+        respondents:
+          type: integer
+        宿泊費:
+          type: number
+        飲食費:
+          type: number
+        交通費:
+          type: number
+        娯楽等サービス費:
+          type: number
+        買物代:
+          type: number
+        総消費額:
+          type: number
+        平均消費額:
+          type: number
+
+    SpendingResponse:
+      type: object
+      required: [records, items]
+      properties:
+        records:
+          type: integer
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/SpendingItem'
+
+    SatisfactionReason:
+      type: object
+      required: [reason_key, reason, count]
+      properties:
+        reason_key:
+          type: string
+        reason:
+          type: string
+        count:
+          type: integer
+
+    SatisfactionGroup:
+      type: object
+      required: [group, respondents, reasons]
+      properties:
+        group:
+          type: string
+        respondents:
+          type: integer
+        reasons:
+          type: array
+          items:
+            $ref: '#/components/schemas/SatisfactionReason'
+
+    SatisfactionResponse:
+      type: object
+      required: [groups, top_reasons, records]
+      properties:
+        groups:
+          type: array
+          items:
+            $ref: '#/components/schemas/SatisfactionGroup'
+        top_reasons:
+          type: array
+          items:
+            $ref: '#/components/schemas/SatisfactionReason'
+        records:
+          type: integer
+
+    TimeSeriesItem:
+      type: object
+      required: [period, 訪問者数, 平均消費額, 総消費額]
+      properties:
+        period:
+          type: string
+        year:
+          type: integer
+          nullable: true
+        quarter:
+          type: integer
+          nullable: true
+        survey_round_label:
+          type: string
+          nullable: true
+        訪問者数:
+          type: integer
+        平均消費額:
+          type: number
+        総消費額:
+          type: number
+        平均満足度指標:
+          type: number
+          nullable: true
+
+    TimeSeriesResponse:
+      type: object
+      required: [records, items]
+      properties:
+        records:
+          type: integer
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/TimeSeriesItem'
+
+    SexAgeCount:
+      type: object
+      required: [sex_age, count]
+      properties:
+        sex_age:
+          type: string
+        count:
+          type: integer
+
+    GenderCount:
+      type: object
+      required: [gender, count]
+      properties:
+        gender:
+          type: string
+        count:
+          type: integer
+
+    AgeCount:
+      type: object
+      required: [age, count]
+      properties:
+        age:
+          type: string
+        count:
+          type: integer
+
+    AttributesResponse:
+      type: object
+      required: [records, sex_age, gender, age]
+      properties:
+        records:
+          type: integer
+        sex_age:
+          type: array
+          items:
+            $ref: '#/components/schemas/SexAgeCount'
+        gender:
+          type: array
+          items:
+            $ref: '#/components/schemas/GenderCount'
+        age:
+          type: array
+          items:
+            $ref: '#/components/schemas/AgeCount'
+
+    DrilldownRow:
+      type: object
+      additionalProperties: true
+      properties:
+        record_id:
+          type: integer
+        survey_round_label:
+          type: string
+          nullable: true
+        survey_type_label:
+          type: string
+          nullable: true
+        nationality_label:
+          type: string
+          nullable: true
+        entry_port_label:
+          type: string
+          nullable: true
+        exit_port_label:
+          type: string
+          nullable: true
+        first_prefecture_name:
+          type: string
+          nullable: true
+        travel_days:
+          type: number
+          nullable: true
+        total_spending:
+          type: number
+          nullable: true
+        satisfaction_score:
+          type: number
+          nullable: true
+        source_file:
+          type: string
+          nullable: true
+        persona_story:
+          type: string
+
+    DrilldownResponse:
+      type: object
+      required: [records, rows]
+      properties:
+        records:
+          type: integer
+        rows:
+          type: array
+          items:
+            $ref: '#/components/schemas/DrilldownRow'

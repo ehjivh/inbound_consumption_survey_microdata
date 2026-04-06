@@ -137,6 +137,11 @@ VITE_API_BASE_URL=http://127.0.0.1:8000
 - POST `/api/analysis/drilldown`
 - POST `/api/export/csv`
 
+### 8.1 YAML仕様ファイル
+
+- API詳細仕様（OpenAPI 3.0）は `inbound_app_v2/openapi.yaml` に記載しています。
+- Swagger Editor などに貼り付けると、リクエスト/レスポンスを確認できます。
+
 ## 9. パフォーマンスと運用メモ
 
 - 複数四半期の大容量 CSV は初回ロードに時間を要します。
