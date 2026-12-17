@@ -1,0 +1,102 @@
+"""Phase 1 取り込み基盤API。既存 /api/data 系とは独立し、既存APIを壊さない。"""
+from __future__ import annotations
+
+import shutil
+import tempfile
+from pathlib import Path
+from typing import Annotated
+
+from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from pydantic import BaseModel
+
+from ..ingest.naming import Identity
+from ..ingest.registry import SOURCE_CREDIT, IngestError
+
+router = APIRouter(prefix="/api/ingest", tags=["ingest"])
+
+
+def _registry(request: Request):
+    return request.app.state.registry
+
+
+class DetectRequest(BaseModel):
+    csv_name: str
+    xlsx_name: str = ""
+
+
+class ScanRequest(BaseModel):
+    folder: str
+
+
+class RegisterFolderRequest(BaseModel):
+    folder: str
+    confirmed_ids: list[str]  # 確認フローで利用者が承認した dataset_id のみ
+
+
+@router.get("/datasets")
+def list_datasets(request: Request) -> dict:
+    return {"datasets": _registry(request).list_datasets(),
+            "source_credit": SOURCE_CREDIT}
+
+
+@router.post("/detect")
+def detect(request: Request, body: DetectRequest) -> dict:
+    """ファイル名から判定し、利用者確認用の結果を返す（取り込みはしない）。"""
+    return _registry(request).detect(body.csv_name, body.xlsx_name).to_dict()
+
+
+@router.post("/scan-folder")
+def scan_folder(request: Request, body: ScanRequest) -> dict:
+    if not Path(body.folder).is_dir():
+        raise HTTPException(400, "フォルダが存在しない")
+    return {"candidates": _registry(request).scan(body.folder)}
+
+
+@router.post("/register-folder")
+def register_folder(request: Request, body: RegisterFolderRequest) -> dict:
+    try:
+        reports = _registry(request).ingest_folder(
+            body.folder, confirmed_ids=set(body.confirmed_ids))
+    except IngestError as e:
+        raise HTTPException(400, str(e)) from e
+    return {"reports": reports, "source_credit": SOURCE_CREDIT}
+
+
+@router.post("/upload")
+async def upload(request: Request,
+                 csv_file: Annotated[UploadFile, File()],
+                 xlsx_file: Annotated[UploadFile, File()],
+                 survey: Annotated[str, Form()],
+                 year: Annotated[int, Form()],
+                 quarter: Annotated[int, Form()],
+                 release: Annotated[str | None, Form()] = None) -> dict:
+    """個別アップロード。survey/year/quarter は確認フローで確定した値を受ける。"""
+    identity = Identity(survey=survey, year=year, quarter=quarter,
+                        period_label=None, release=release, evidence=["利用者確認済み"])
+    with tempfile.TemporaryDirectory() as tmp:
+        csv_path = Path(tmp) / Path(csv_file.filename or "data.csv").name
+        xlsx_path = Path(tmp) / Path(xlsx_file.filename or "variables.xlsx").name
+        for upload_file, dest in [(csv_file, csv_path), (xlsx_file, xlsx_path)]:
+            with open(dest, "wb") as f:
+                shutil.copyfileobj(upload_file.file, f)
+        try:
+            report = _registry(request).ingest(csv_path, xlsx_path, identity)
+        except IngestError as e:
+            raise HTTPException(400, str(e)) from e
+    return {"report": report, "source_credit": SOURCE_CREDIT}
+
+
+@router.get("/datasets/{dataset_id}/report")
+def get_report(request: Request, dataset_id: str) -> dict:
+    try:
+        return _registry(request).load_report(dataset_id)
+    except IngestError as e:
+        raise HTTPException(404, str(e)) from e
+
+
+@router.get("/datasets/{dataset_id}/schema")
+def get_schema(request: Request, dataset_id: str) -> dict:
+    try:
+        return _registry(request).load_schema(dataset_id)
+    except IngestError as e:
+        raise HTTPException(404, str(e)) from e

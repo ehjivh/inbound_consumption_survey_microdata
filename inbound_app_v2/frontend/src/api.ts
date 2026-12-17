@@ -137,3 +137,19 @@ export async function downloadReport(
   )
   return response.data as Blob
 }
+
+// --- Phase 1 取り込み基盤 ---
+export async function fetchIngestDatasets() {
+  const { data } = await client.get('/api/ingest/datasets')
+  return data
+}
+export async function scanIngestFolder(folder: string) {
+  const { data } = await client.post('/api/ingest/scan-folder', { folder })
+  return data
+}
+export async function registerIngestFolder(folder: string, confirmedIds: string[]) {
+  const { data } = await client.post('/api/ingest/register-folder', {
+    folder, confirmed_ids: confirmedIds
+  })
+  return data
+}

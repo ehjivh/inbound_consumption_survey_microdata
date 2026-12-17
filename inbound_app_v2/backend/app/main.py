@@ -6,9 +6,11 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from .datastore import DataStore
+from .ingest.registry import DatasetRegistry
 from .routers.analysis import router as analysis_router
 from .routers.datasets import router as datasets_router
 from .routers.exports import router as exports_router
+from .routers.ingest import router as ingest_router
 from .routers.system import router as system_router
 
 
@@ -29,11 +31,13 @@ def create_app() -> FastAPI:
 
     project_root = Path(__file__).resolve().parents[2]
     app.state.store = DataStore(project_root=project_root)
+    app.state.registry = DatasetRegistry(project_root / "data_local")
 
     app.include_router(system_router)
     app.include_router(datasets_router)
     app.include_router(analysis_router)
     app.include_router(exports_router)
+    app.include_router(ingest_router)
 
     @app.get("/")
     def root() -> dict[str, str]:

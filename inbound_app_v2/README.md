@@ -160,3 +160,28 @@ VITE_API_BASE_URL=http://127.0.0.1:8000
 - 依存関係エラー
   - backend: `python -m pip install -r requirements.txt`
   - frontend: `npm install`
+
+## 5. Phase 1 取り込み基盤（2026-12-18）
+
+期×調査（個票CSV＋変数リストxlsx）単位の取り込みを `/api/ingest` 系APIで提供する。
+既存の `/api/data` 系APIはそのまま残る。
+
+- フォルダ走査と判定確認: `POST /api/ingest/scan-folder` → 判定結果を確認 →
+  `POST /api/ingest/register-folder`（確認済み dataset_id のみ取り込む）
+- 個別アップロード: `POST /api/ingest/upload`（CSV＋xlsx＋確認済みの調査種別・年・四半期）
+- 一覧・レポート・スキーマ: `GET /api/ingest/datasets`、
+  `GET /api/ingest/datasets/{id}/report`、`GET /api/ingest/datasets/{id}/schema`
+- 保存先は利用者環境内の `data_local/`（環境変数 `INBOUND_DATA_DIR` で変更可）。
+  Parquetキャッシュ、取り込みレポート（行数・列数・変数ごとの欠損内訳・ウェイト合計・
+  ハッシュ・版履歴）、スキーマJSONを置く。個票データはリポジトリへ収録しない。
+- 欠損は不明（-98）・非該当（-99）・空欄・0円を区別し、取り込みレポートに
+  変数ごとの全体n・有効n・不明n・非該当n・空欄nと欠損率（非加重・加重）を出す。
+  欠損率の警告閾値は既定10％である。
+- 出典: 観光庁「インバウンド消費動向調査」個票データより算出
+
+テスト（合成データ＋変数リスト実物があればその解析）:
+
+```bash
+cd inbound_app_v2/backend
+python -m pytest tests -q
+```

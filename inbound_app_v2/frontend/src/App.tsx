@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type ChangeEvent } from 'react'
+import DataManagement from './components/DataManagement'
 import ReactECharts from 'echarts-for-react'
 import {
   downloadReport,
@@ -514,6 +515,8 @@ function App() {
           <div className="pill">列数: {formatNumber(status?.columns ?? 0)}</div>
         </div>
       </section>
+
+      <DataManagement />
 
       <section className="panel">
         <h2 className="panel-title">1. データ投入</h2>
