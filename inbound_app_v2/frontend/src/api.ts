@@ -153,3 +153,11 @@ export async function registerIngestFolder(folder: string, confirmedIds: string[
   })
   return data
 }
+
+// --- Phase 2 集計エンジン ---
+export async function fetchAggregateIndicators(datasetIds: string[], groupBy: string) {
+  const { data } = await client.post('/api/aggregate/indicators', {
+    dataset_ids: datasetIds, group_by: groupBy
+  })
+  return data
+}

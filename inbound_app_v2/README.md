@@ -185,3 +185,26 @@ VITE_API_BASE_URL=http://127.0.0.1:8000
 cd inbound_app_v2/backend
 python -m pytest tests -q
 ```
+
+## 6. Phase 2 集計エンジン（2026-12-18）
+
+ウェイトバック集計を標準とする基本指標セットを `/api/aggregate` 系APIで提供する。
+既存の `/api/analysis` 系APIはそのまま残る。
+
+- 指標カタログ: `GET /api/aggregate/catalog?survey=A1|B1`
+  （算出可能／不能と理由、グループ化の選択肢）
+- 基本指標: `POST /api/aggregate/indicators`
+  （dataset_ids、filters、group_by、prefecture_no、settings）
+  - A1は設問別ウェイト（A〜G=`WEIGHT`、H=`WEIGHT_H` 等）、
+    B1は第1相 `WEIGHT_PH1_CALIB`、都道府県別支出は第2相ウェイト×費目別比推定係数
+    （分子にのみ係数を乗じ、分母は第2相ウェイト合計）、F1・F2は専用ウェイト。
+  - 訪問者数・訪問率・平均泊数・1人当たり／1泊当たり支出・費目別支出
+    （購入率・購入者単価・全員平均）・構成比・満足度・再訪意向等。
+    算出不能な指標は理由つきで明示する。
+  - 全セルに全体n・有効n・不明n・非該当n・空欄n、欠損率（非加重・加重）、
+    分母の定義、小標本フラグ、感度範囲を併記する。
+    金額変数の-99は未支出（0円相当）として分母に含める（公表値照合で確認）。
+  - 小標本閾値（既定30）と警告／表示抑制、欠損率警告閾値（既定10％）は
+    settings で変更できる。単純集計は settings.weighted=false の場合のみで、
+    「非加重（参考）」と明示される。
+- 出典: 観光庁「インバウンド消費動向調査」個票データより算出
