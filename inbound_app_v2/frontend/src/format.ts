@@ -1,0 +1,88 @@
+/** 数値表示の共通整形。単位と小数桁を指標に合わせて誤読を防ぐ。 */
+
+export type CellLike = {
+  value: number | null
+  unit: string
+  n_valid: number
+  n_total: number
+  n_matched?: number
+  n_unspent?: number
+  n_unknown?: number
+  n_not_applicable?: number
+  n_blank?: number
+  missing_rate: number | null
+  missing_rate_weighted?: number | null
+  flags: string[]
+  note?: string
+  denominator?: string
+  sensitivity?: { zero_imputed: number; mean_imputed: number } | null
+}
+
+const SURVEY_LABEL: Record<string, string> = {
+  A1: '全国調査（A1）',
+  B1: '地域調査（B1）',
+  B2: 'クルーズ調査（B2）',
+}
+const QUARTER_LABEL: Record<string, string> = {
+  Q1: '1-3月期', Q2: '4-6月期', Q3: '7-9月期', Q4: '10-12月期',
+}
+
+/** A1_2024Q2 → 2024年4-6月期・全国調査（A1） */
+export function datasetLabel(id: string): string {
+  const m = id.match(/^(A1|B1|B2)_(\d{4})(Q[1-4])$/)
+  if (!m) return id
+  return `${m[2]}年${QUARTER_LABEL[m[3]]}・${SURVEY_LABEL[m[1]]}`
+}
+
+function decimalsFor(unit: string): number {
+  if (unit.includes('泊') || unit.includes('日')) return 1
+  if (unit.includes('点') || unit.includes('スコア')) return 2
+  return 0
+}
+
+export function formatValue(value: number | null, unit: string): string {
+  if (value === null || value === undefined) return '-'
+  if (unit === '割合') return `${(value * 100).toFixed(1)}%`
+  const d = decimalsFor(unit)
+  const num = value.toLocaleString('ja-JP', {
+    minimumFractionDigits: d, maximumFractionDigits: d,
+  })
+  const suffix = unit.replace('/人', '').replace('/購入者', '')
+  return suffix ? `${num}${suffix}` : num
+}
+
+/** 差の表示。割合はポイント（pt）、それ以外は単位付き符号表示。 */
+export function formatDiff(
+  diff: number | null, shareDiffPoints: number | null, unit: string,
+): string {
+  if (unit === '割合') {
+    if (shareDiffPoints === null) return '-'
+    const sign = shareDiffPoints > 0 ? '+' : ''
+    return `${sign}${shareDiffPoints.toFixed(1)}pt`
+  }
+  if (diff === null) return '-'
+  const d = decimalsFor(unit)
+  const sign = diff > 0 ? '+' : ''
+  const suffix = unit.replace('/人', '').replace('/購入者', '')
+  return `${sign}${diff.toLocaleString('ja-JP', {
+    minimumFractionDigits: d, maximumFractionDigits: d,
+  })}${suffix}`
+}
+
+export function formatCell(cell: CellLike | null | undefined): string {
+  if (!cell) return '-'
+  if (cell.value === null) {
+    return cell.note ? `算出不能（${cell.note}）` : (cell.flags.join(' / ') || '算出不能')
+  }
+  const parts = [formatValue(cell.value, cell.unit)]
+  const n = cell.n_matched !== undefined
+    ? `該当${cell.n_matched.toLocaleString('ja-JP')}人／分母${cell.n_valid.toLocaleString('ja-JP')}人`
+    : `有効回答${cell.n_valid.toLocaleString('ja-JP')}人`
+  parts.push(n)
+  if (cell.missing_rate !== null && cell.missing_rate > 0) {
+    parts.push(`無回答等${(cell.missing_rate * 100).toFixed(1)}%`)
+  }
+  return `${parts[0]}（${parts.slice(1).join('、')}）`
+}
+
+export const SOURCE_CREDIT = '観光庁『インバウンド消費動向調査』個票データより算出'

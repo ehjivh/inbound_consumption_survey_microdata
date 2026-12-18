@@ -123,13 +123,20 @@ def aggregate_indicators(registry: DatasetRegistry, dataset_ids: list[str],
                     continue
                 visited = df.filter(
                     (df[flag_col].cast(pl.Float64, strict=False) == 1).fill_null(False))
+                # B1は第1相指標を当該県訪問者で、訪問率と第2相支出指標を
+                # 全体で集計する。A1も通常指標は訪問者、訪問率は全体が分母。
+                note = ("第1相指標は当該都道府県訪問者のみで集計し、訪問率・"
+                        "都道府県訪問者数と第2相支出指標は全体（第2相回答者）で"
+                        "集計する（複数県訪問者は重複計上）"
+                        if survey == "B1" else
+                        "当該都道府県訪問者のみで集計し、訪問率・都道府県訪問者数は"
+                        "全体を分母とする（複数県訪問者は重複計上）")
                 groups.append({
                     "group": {"key": str(no), "label": PREFECTURE_NAMES[no - 1]},
                     "dataset_id": dataset_id, "survey": survey,
-                    "note": "当該都道府県訪問者のみで集計（複数県訪問者は重複計上）",
-                    "indicators": compute_indicators(ctx, df, settings, no)
-                    if survey == "B1" else
-                    compute_indicators(ctx, visited, settings, no),
+                    "note": note,
+                    "indicators": compute_indicators(
+                        ctx, df, settings, no, group_df=visited),
                 })
         else:
             col = ctx.resolve_alias(group_by)

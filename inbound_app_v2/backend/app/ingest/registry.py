@@ -18,7 +18,7 @@ from .naming import Identity, detect_identity, scan_folder
 from .variable_list import VariableList, parse_variable_list
 from .weights import resolve_all
 
-SOURCE_CREDIT = "観光庁「インバウンド消費動向調査」個票データより算出"
+SOURCE_CREDIT = "観光庁『インバウンド消費動向調査』個票データより算出"
 
 
 class IngestError(ValueError):

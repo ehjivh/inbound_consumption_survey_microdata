@@ -189,3 +189,27 @@ export async function compareRegion(body: Record<string, unknown>) {
   const { data } = await client.post('/api/regions/compare', body)
   return data
 }
+export async function uploadIngest(csv: File, xlsx: File, survey: string,
+    year: number, quarter: number) {
+  const form = new FormData()
+  form.append('csv_file', csv)
+  form.append('xlsx_file', xlsx)
+  form.append('survey', survey)
+  form.append('year', String(year))
+  form.append('quarter', String(quarter))
+  const { data } = await client.post('/api/ingest/upload', form)
+  return data
+}
+export async function fetchIngestReport(datasetId: string) {
+  const { data } = await client.get(
+    `/api/ingest/datasets/${encodeURIComponent(datasetId)}/report`)
+  return data
+}
+export async function exportRegion(id: string) {
+  const { data } = await client.get(`/api/regions/${encodeURIComponent(id)}/export`)
+  return data
+}
+export async function importRegion(definition: Record<string, unknown>) {
+  const { data } = await client.post('/api/regions/import', definition)
+  return data
+}

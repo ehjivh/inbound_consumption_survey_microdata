@@ -38,7 +38,10 @@ class MissingBreakdown:
 
     @property
     def warning(self) -> bool:
-        return self.missing_rate is not None and self.missing_rate > self.threshold
+        # 非加重・加重のどちらかが閾値を超えたら警告する（付記2-3）
+        rates = [r for r in (self.missing_rate, self.missing_rate_weighted)
+                 if r is not None]
+        return bool(rates) and max(rates) > self.threshold
 
     def to_dict(self) -> dict:
         d = asdict(self)

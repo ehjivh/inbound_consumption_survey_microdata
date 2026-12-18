@@ -67,6 +67,7 @@ class DatasetContext:
 
     def __init__(self, survey: str, schema: dict):
         self.survey = survey
+        self.imputation_note = schema.get("imputation_note")
         self.variables = {v["name"]: v for v in schema.get("variables", [])}
         self.weight_resolution = schema.get("weight_resolution", {})
         self._spec_by_column: dict[str, MissingSpec] = {}
@@ -129,12 +130,19 @@ def _composition_indicator(ctx: DatasetContext, df: pl.DataFrame, alias: str,
 
 def compute_indicators(ctx: DatasetContext, df: pl.DataFrame,
                        settings: AggregateSettings,
-                       prefecture_no: int | None = None) -> dict:
-    """1グループ分の基本指標セット。df はフィルタ適用済みの列選択済みフレーム。"""
+                       prefecture_no: int | None = None,
+                       group_df: pl.DataFrame | None = None) -> dict:
+    """1グループ分の基本指標セット。df はフィルタ適用済みの列選択済みフレーム。
+
+    group_df は group_by=prefecture 用である。指定時は通常指標
+    （B1では第1相指標）を group_df（当該都道府県訪問者）で集計し、
+    訪問率・都道府県訪問者数と B1第2相支出指標のみ df 全体を使う。
+    未指定時は全指標を df で集計する（地域比較の対象群・比較群など）。
+    """
     if ctx.survey == "A1":
-        return _indicators_a1(ctx, df, settings, prefecture_no)
+        return _indicators_a1(ctx, df, settings, prefecture_no, group_df)
     if ctx.survey == "B1":
-        return _indicators_b1(ctx, df, settings, prefecture_no)
+        return _indicators_b1(ctx, df, settings, prefecture_no, group_df)
     return {"calculable": False, "reason": "B2は第2段階（D-06）"}
 
 
@@ -170,8 +178,11 @@ def _common(ctx, df, settings, base_weight: str) -> dict:
     return out
 
 
-def _indicators_a1(ctx, df, settings, prefecture_no) -> dict:
-    out = _common(ctx, df, settings, "WEIGHT")
+def _indicators_a1(ctx, df, settings, prefecture_no, group_df=None) -> dict:
+    # group_df 指定時（group_by=prefecture）は通常指標を当該県訪問者で集計し、
+    # 訪問率・都道府県訪問者数のみ df 全体を分母にする
+    gdf = group_df if group_df is not None else df
+    out = _common(ctx, gdf, settings, "WEIGHT")
     # 訪問率（都道府県指定時のみ。対象地域定義はPhase 3）
     if prefecture_no:
         flag_col = f"D1_pref_{prefecture_no}"
@@ -195,58 +206,58 @@ def _indicators_a1(ctx, df, settings, prefecture_no) -> dict:
     for key, col, note in [
             ("spending_total_per_person", "F_g_P", "パッケージ配分加算後総額"),
             ("spending_travel_per_person", "F_g", "旅行中支出総額（パッケージ配分前）")]:
-        if col in df.columns:
+        if col in gdf.columns:
             weights, flags = ctx.weight_columns(col)
             out[key] = _cell_dict(weighted_mean(
-                df, col, ctx.spec(col), weights, settings, unit="円/人",
+                gdf, col, ctx.spec(col), weights, settings, unit="円/人",
                 denominator="金額の有効回答者", extra_flags=flags, note=note))
         else:
             out[key] = _cell_dict(not_calculable(f"{col}列がない", "円/人"))
-    if "F_g_P" in df.columns and "泊数" in df.columns:
+    if "F_g_P" in gdf.columns and "泊数" in gdf.columns:
         out["spending_per_night"] = _cell_dict(ratio_of_means(
-            df, "F_g_P", ctx.spec("F_g_P"), "泊数", ctx.spec("泊数"),
+            gdf, "F_g_P", ctx.spec("F_g_P"), "泊数", ctx.spec("泊数"),
             ["WEIGHT"], settings, unit="円/人泊",
-            denominator="総額と泊数の両方が有効で泊数>0の回答者",
+            denominator="1人当たり旅行支出（-99未支出を0円として含む全回答者平均）÷平均泊数（有効回答平均）",
             note="平均同士の比（公表値の定義）"))
-    if "F_g_P" in df.columns and "滞在日数" in df.columns:
+    if "F_g_P" in gdf.columns and "滞在日数" in gdf.columns:
         out["spending_per_day"] = _cell_dict(ratio_of_means(
-            df, "F_g_P", ctx.spec("F_g_P"), "滞在日数", ctx.spec("滞在日数"),
+            gdf, "F_g_P", ctx.spec("F_g_P"), "滞在日数", ctx.spec("滞在日数"),
             ["WEIGHT"], settings, unit="円/人日",
-            denominator="総額と滞在日数の両方が有効で滞在日数>0の回答者",
+            denominator="1人当たり旅行支出（-99未支出を0円として含む全回答者平均）÷平均滞在日数（有効回答平均）",
             note="平均同士の比（公表値の定義）"))
     # 費目別（購入率・購入者単価・全員平均）
     categories = {}
     for key, label, col_p, col_raw in A1_CATEGORIES:
         entry: dict = {"label": label}
-        if col_p in df.columns:
+        if col_p in gdf.columns:
             weights, flags = ctx.weight_columns(col_p)
             entry["package_allocated"] = {
                 k: _cell_dict(c) for k, c in purchase_cells(
-                    df, col_p, ctx.spec(col_p), weights, settings, flags).items()}
-        if col_raw in df.columns and col_raw != col_p:
+                    gdf, col_p, ctx.spec(col_p), weights, settings, flags).items()}
+        if col_raw in gdf.columns and col_raw != col_p:
             weights, flags = ctx.weight_columns(col_raw)
             entry["travel_spending"] = {
                 k: _cell_dict(c) for k, c in purchase_cells(
-                    df, col_raw, ctx.spec(col_raw), weights, settings, flags).items()}
+                    gdf, col_raw, ctx.spec(col_raw), weights, settings, flags).items()}
         categories[key] = entry
     out["spending_by_category"] = categories
     # 満足度・再訪意向（設問H、WEIGHT_H）
     for key, col in [("satisfaction", "H1"), ("revisit_intention", "H2")]:
-        if col in df.columns:
+        if col in gdf.columns:
             weights, flags = ctx.weight_columns(col)
-            values = df[col].cast(pl.Float64, strict=False)
+            values = gdf[col].cast(pl.Float64, strict=False)
             out[key] = {
                 "calculable": True, "variable": col, "label": ctx.label(col),
-                "distribution": composition(df, col, ctx.spec(col), weights,
+                "distribution": composition(gdf, col, ctx.spec(col), weights,
                                             settings, choices=ctx.choices(col),
                                             extra_flags=flags),
                 "top2_rate": _cell_dict(weighted_share(
-                    df, col, ctx.spec(col), weights, settings,
+                    gdf, col, ctx.spec(col), weights, settings,
                     condition=(values <= 2).fill_null(False),
                     denominator="有効回答者", extra_flags=flags,
                     note="上位2区分の割合")),
                 "mean_score": _cell_dict(weighted_mean(
-                    df, col, ctx.spec(col), weights, settings, unit="点",
+                    gdf, col, ctx.spec(col), weights, settings, unit="点",
                     denominator="有効回答者", extra_flags=flags,
                     note="7段階の平均。小さいほど満足／来たい")),
             }
@@ -255,18 +266,22 @@ def _indicators_a1(ctx, df, settings, prefecture_no) -> dict:
     return out
 
 
-def _indicators_b1(ctx, df, settings, prefecture_no) -> dict:
-    out = _common(ctx, df, settings, "WEIGHT_PH1_CALIB")
+def _indicators_b1(ctx, df, settings, prefecture_no, group_df=None) -> dict:
+    # group_df 指定時（group_by=prefecture）は第1相指標（訪問者数・平均泊数・
+    # リピーター率・属性構成・F1/F2構成）を当該県訪問者で集計し、訪問率・
+    # 都道府県訪問者数と第2相支出指標のみ df 全体を使う
+    gdf = group_df if group_df is not None else df
+    out = _common(ctx, gdf, settings, "WEIGHT_PH1_CALIB")
     out["satisfaction"] = {"calculable": False,
                            "reason": "B1に満足度尺度がない（F1・F2の満足商品・飲食で代替）"}
     out["revisit_intention"] = {"calculable": False,
                                 "reason": "B1に再訪意向の設問がない"}
     # F1・F2構成（専用ウェイト）
     for key, col in [("composition_f1", "F1_c"), ("composition_f2", "F2_c")]:
-        if col in df.columns:
+        if col in gdf.columns:
             weights, flags = ctx.weight_columns(col)
             out[key] = {"calculable": True, "variable": col, "label": ctx.label(col),
-                        "items": composition(df, col, ctx.spec(col), weights,
+                        "items": composition(gdf, col, ctx.spec(col), weights,
                                              settings, choices=ctx.choices(col),
                                              extra_flags=flags)}
         else:
@@ -309,13 +324,13 @@ def _indicators_b1(ctx, df, settings, prefecture_no) -> dict:
         out["spending_per_night"] = _cell_dict(ratio_of_means(
             df, total_col, ctx.spec(total_col), nights_col, ctx.spec(nights_col),
             [ph2], settings, unit="円/人泊",
-            denominator="総額と泊数の両方が有効で泊数>0の第2相回答者",
+            denominator="当該都道府県での1人当たり旅行支出（-99未支出を0円として含む第2相回答者平均）÷当該都道府県での平均泊数（有効回答平均）",
             note="平均同士の比（公表値の定義）"))
     if total_col in df.columns and "滞在日数" in df.columns:
         out["spending_per_day"] = _cell_dict(ratio_of_means(
             df, total_col, ctx.spec(total_col), "滞在日数", ctx.spec("滞在日数"),
             [ph2], settings, unit="円/人日",
-            denominator="総額と滞在日数の両方が有効で滞在日数>0の第2相回答者",
+            denominator="当該都道府県での1人当たり旅行支出（-99未支出を0円として含む第2相回答者平均）÷平均滞在日数（日本全体の有効回答平均）",
             note="平均同士の比。分母は日本全体の滞在日数である点に注意"))
     categories = {}
     for key, label, template, ratio in B1_CATEGORIES:

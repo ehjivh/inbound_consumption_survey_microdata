@@ -1,14 +1,9 @@
 import { useEffect, useState } from 'react'
-import { fetchAggregateIndicators, fetchIngestDatasets } from '../api'
+import { fetchAggregateIndicators } from '../api'
+import { SOURCE_CREDIT, datasetLabel, formatCell, type CellLike } from '../format'
+import type { IngestDataset } from './DataManagement'
 
-type Cell = {
-  value: number | null
-  unit: string
-  n_valid: number
-  n_total: number
-  missing_rate: number | null
-  flags: string[]
-}
+type Cell = CellLike
 type Group = {
   group: { key: string; label: string }
   dataset_id: string
@@ -23,35 +18,17 @@ const ROWS: Array<[string, string]> = [
   ['repeater_rate', 'リピーター率'],
 ]
 
-function format(cell?: Cell): string {
-  if (!cell) return '-'
-  if (cell.value === null) return cell.flags.join(' / ') || '算出不能'
-  const v = cell.unit === '割合'
-    ? `${(cell.value * 100).toFixed(1)}%`
-    : Math.round(cell.value).toLocaleString('ja-JP')
-  const missing = cell.missing_rate === null
-    ? ''
-    : ` 欠損${(cell.missing_rate * 100).toFixed(1)}%`
-  return `${v}（n=${cell.n_valid}/${cell.n_total}${missing}）${cell.flags.length ? ' ' + cell.flags.join(' / ') : ''}`
-}
 
 /** Phase 2 集計エンジンの最小確認画面。対比表・ランキングはPhase 3。 */
-export default function AggregateCheck() {
-  const [datasets, setDatasets] = useState<string[]>([])
+export default function AggregateCheck({ datasets }: { datasets: IngestDataset[] }) {
   const [datasetId, setDatasetId] = useState('')
   const [groupBy, setGroupBy] = useState('nationality')
   const [groups, setGroups] = useState<Group[]>([])
   const [message, setMessage] = useState('')
 
   useEffect(() => {
-    fetchIngestDatasets()
-      .then((data) => {
-        const ids = (data.datasets ?? []).map((d: { dataset_id: string }) => d.dataset_id)
-        setDatasets(ids)
-        if (ids.length) setDatasetId(ids[0])
-      })
-      .catch(() => setMessage('取り込み済み一覧を取得できませんでした'))
-  }, [])
+    if (!datasetId && datasets.length) setDatasetId(datasets[0].dataset_id)
+  }, [datasets, datasetId])
 
   const onRun = async () => {
     try {
@@ -65,11 +42,11 @@ export default function AggregateCheck() {
 
   return (
     <section className="panel">
-      <h2 className="panel-title">0.5 基本指標（ウェイトバック集計）</h2>
-      <p>観光庁「インバウンド消費動向調査」個票データより算出。各値に有効nと欠損率を併記します。</p>
+      <h2 className="panel-title">基本指標（全体の姿を見る）</h2>
+      <p>{SOURCE_CREDIT}。各値に有効回答数と無回答等の割合を併記します。</p>
       <div className="action-row">
         <select value={datasetId} onChange={(e) => setDatasetId(e.target.value)}>
-          {datasets.map((id) => <option key={id} value={id}>{id}</option>)}
+          {datasets.map((d) => <option key={d.dataset_id} value={d.dataset_id}>{datasetLabel(d.dataset_id)}</option>)}
         </select>
         <select value={groupBy} onChange={(e) => setGroupBy(e.target.value)}>
           <option value="none">全体</option>
@@ -81,7 +58,7 @@ export default function AggregateCheck() {
         <span>{message}</span>
       </div>
       {groups.length > 0 && (
-        <table>
+        <div className="table-wrap"><table>
           <thead>
             <tr><th>グループ</th>{ROWS.map(([key, label]) => <th key={key}>{label}</th>)}</tr>
           </thead>
@@ -89,11 +66,11 @@ export default function AggregateCheck() {
             {groups.map((g) => (
               <tr key={`${g.dataset_id}-${g.group.key}`}>
                 <td>{g.group.label}</td>
-                {ROWS.map(([key]) => <td key={key}>{format(g.indicators[key])}</td>)}
+                {ROWS.map(([key]) => <td key={key}>{formatCell(g.indicators[key])}</td>)}
               </tr>
             ))}
           </tbody>
-        </table>
+        </table></div>
       )}
     </section>
   )

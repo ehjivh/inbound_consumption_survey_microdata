@@ -47,7 +47,8 @@ def _resolve_a1(var: Variable) -> WeightResolution:
     name = var.name
     if name.startswith("WEIGHT"):
         return WeightResolution(name, [name], "ウェイト自体")
-    m = re.match(r"^([A-G])\d", name)
+    # F_a・F_g_P 等の費目変数も設問Fとして分類する（数字または _ が続く場合）
+    m = re.match(r"^([A-G])(\d|_)", name)
     if m:
         return WeightResolution(name, ["WEIGHT"], "A1", note="設問A〜G")
     if re.match(r"^H\d", name):
@@ -72,12 +73,20 @@ def _resolve_b1(var: Variable) -> WeightResolution:
     if "_pref_X" in name:
         m = re.match(r"^C4([a-k])", name)
         ratio = _B1_RATIO.get(m.group(1)) if m else None
-        needs = bool(m) and ratio is None
+        # 交通費は C4域間交通_pref_X・C4域内交通_pref_X という名称でも現れる。
+        # 比推定係数 WEIGHT_PH2_RATIO_域内交通 との対応が名称不整合のため未確定。
+        is_transport = name.startswith(("C4域間交通", "C4域内交通")) \
+            or (bool(m) and ratio is None)
+        needs = is_transport
+        if needs:
+            note = "交通費の比推定係数は名称不整合のため未確定（Phase 0）"
+        elif ratio:
+            note = "都道府県別ウェイト×費目別比推定係数"
+        else:
+            note = "都道府県別ウェイト（比推定係数なし）"
         return WeightResolution(
             name, ["WEIGHT_PH2_{prefecture_no}"], "B1第2相", ratio_column=ratio,
-            needs_confirmation=needs,
-            note=("交通費の比推定係数は名称不整合のため未確定（Phase 0）" if needs
-                  else "都道府県別ウェイト×費目別比推定係数"))
+            needs_confirmation=needs, note=note)
     if "_dist_X" in name:
         return WeightResolution(name, [], "B1第2相（運輸局）", needs_confirmation=True,
                                 note="運輸局集約変数のウェイトは手引き確認が必要")

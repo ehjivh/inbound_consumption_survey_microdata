@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useState, type ChangeEvent } from 'react'
 import AggregateCheck from './components/AggregateCheck'
-import DataManagement from './components/DataManagement'
+import DataManagement, { type IngestDataset } from './components/DataManagement'
+import { SOURCE_CREDIT, datasetLabel } from './format'
 import RegionCompare from './components/RegionCompare'
 import ReactECharts from 'echarts-for-react'
 import {
   downloadReport,
+  fetchIngestDatasets,
   fetchAttributes,
   fetchDrilldown,
   fetchFilterOptions,
@@ -166,6 +168,15 @@ function App() {
   const [metadataPrefectures, setMetadataPrefectures] = useState<File | null>(null)
 
   const [busy, setBusy] = useState(false)
+  const [tab, setTab] = useState<'data' | 'region' | 'indicators' | 'legacy'>('data')
+  const [ingestDatasets, setIngestDatasets] = useState<IngestDataset[]>([])
+  const refreshIngest = async () => {
+    try {
+      const data = await fetchIngestDatasets()
+      setIngestDatasets(data.datasets ?? [])
+    } catch { /* バックエンド未起動時は空のまま */ }
+  }
+  useEffect(() => { void refreshIngest() }, [])
   const [message, setMessage] = useState<{ type: 'ok' | 'error'; text: string } | null>(null)
 
   const refreshStatus = async () => {
@@ -511,18 +522,29 @@ function App() {
           raw フォルダ一括読み込みと、任意CSVアップロードの両方に対応しています。
         </p>
         <div className="status-row">
-          <div className="pill">データ状態: {status?.ready ? 'ロード済み' : '未ロード'}</div>
-          <div className="pill">ファイル数: {formatNumber(status?.file_count ?? 0)}</div>
-          <div className="pill">レコード数: {formatNumber(status?.rows ?? 0)}</div>
-          <div className="pill">列数: {formatNumber(status?.columns ?? 0)}</div>
+          <div className="pill">
+            取り込み済み: {ingestDatasets.length
+              ? ingestDatasets.map((d) => datasetLabel(d.dataset_id)).join('、')
+              : 'まだありません（「データ管理」から取り込んでください）'}
+          </div>
         </div>
+        <nav className="action-row" aria-label="画面切替">
+          {([['data', '1. データ管理'], ['region', '2. 地域比較'],
+             ['indicators', '3. 基本指標'], ['legacy', '旧画面（参考）']] as const)
+            .map(([key, label]) => (
+              <button key={key} className={tab === key ? 'btn-primary' : 'btn-ghost'}
+                onClick={() => setTab(key)}>{label}</button>
+            ))}
+        </nav>
       </section>
 
-      <DataManagement />
-
-      <AggregateCheck />
-
-      <RegionCompare />
+      {tab === 'data' && (
+        <DataManagement datasets={ingestDatasets} onChanged={refreshIngest}
+          onGoCompare={() => setTab('region')} />
+      )}
+      {tab === 'region' && <RegionCompare datasets={ingestDatasets} />}
+      {tab === 'indicators' && <AggregateCheck datasets={ingestDatasets} />}
+      {tab === 'legacy' && (<>
 
       <section className="panel">
         <h2 className="panel-title">1. データ投入</h2>
@@ -837,6 +859,10 @@ function App() {
           </table>
         </div>
       </section>
+      </>)}
+      <footer className="meta-note" style={{ padding: '16px 4px' }}>
+        {SOURCE_CREDIT}。個票データはこのPC内でのみ処理されます。
+      </footer>
     </div>
   )
 }
