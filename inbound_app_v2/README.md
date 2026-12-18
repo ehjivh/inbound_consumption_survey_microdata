@@ -128,13 +128,80 @@
 
 ---
 
-## 8. 起動方法（開発・検証用ローカルWeb形態）
+## 8. 単体アプリ（Windows / macOS）のインストール・利用・更新
 
-現行の配布形態は開発・検証用のローカルWeb構成です（バックエンドは `127.0.0.1:8000`、フロントエンドは Vite 開発サーバー `localhost:5173` で動作します）。
+本アプリは **Tauri v2 ＋ Pythonサイドカー（PyInstaller onedir）** による単体デスクトップアプリとして配布できる構成を備えています（ソフトウェアのみ無料配布、OSコード署名・公証は任意）。
+
+### 8.1 インストール
+1. GitHub Releases ページから、お使いのOSに対応するインストーラをダウンロードしてください。
+   - **Windows (x64)**: NSIS インストーラ（`*_x64-setup.exe`）または MSI インストーラ（`*_x64_en-US.msi` / `.msi`）
+   - **macOS (Apple Silicon / arm64)**: DMG イメージ（`*_aarch64.dmg`）を開き、アプリを `Applications` フォルダへドラッグします。
+2. 起動すると、アプリ内部で分析エンジン（Pythonサイドカー）が `127.0.0.1` の空きポートと起動ごとのランダムトークン（`X-API-Token`）で自動起動します。個票データは外部へ一切送信されません。
+
+### 8.2 初回起動時のOS警告回避手順（未署名配布時）
+無料配布においてOSコード署名・macOS公証を付けていない場合、初回起動時にOSの保護警告が表示されることがあります。
+
+- **Windows: SmartScreen の警告が出た場合**
+  1. 「Windows によって PC が保護されました」と表示されたら、左側の「**詳細情報**」をクリックします。
+  2. 発行元・アプリ名を確認したうえで、「**実行**」をクリックします。
+- **macOS: Gatekeeper の警告が出た場合**
+  - **方法A（右クリックから開く）**:
+    1. Finder でアプリを **右クリック**（または `Control` キーを押しながらクリック）し、「**開く**」を選びます。
+    2. 確認ダイアログが表示されたら「**開く**」をクリックします。
+  - **方法B（システム設定から許可する）**:
+    1. 一度アプリを起動してブロックされた後、「**システム設定**」→「**プライバシーとセキュリティ**」を開きます。
+    2. 下部のセキュリティ欄に表示される「**このまま開く**」をクリックし、認証して起動します。
+- **Windows: WebView2 ランタイムが無い場合（オフライン環境等）**
+  - 単体アプリは Windows 標準の Microsoft Edge WebView2 ランタイムを使用します（Evergreen `downloadBootstrapper` 方式、ランタイム非同梱）。
+  - Windows 11 や更新済みの Windows 10 には通常導入済みですが、未導入かつオフライン環境で起動できない場合は、インターネット接続可能なPCで Microsoft 公式ページから「**Microsoft Edge WebView2 ランタイム（Evergreen スタンドアロン インストーラ）**」を取得し、対象PCへコピーしてインストールしてください。
+
+### 8.3 データフォルダの場所（アプリ更新でも消えません）
+取り込んだ個票データの Parquet キャッシュ・地域定義（`regions.json`）・設定（`settings.json`）は、アプリ本体の外にある利用者データフォルダへ保存されます。アプリを更新・再インストールしてもデータは保持されます。
+
+| 実行形態 / OS | 既定のデータフォルダ |
+|---|---|
+| 単体アプリ（Windows） | `%APPDATA%\jp.inbound.microdata-analyzer\data_local` |
+| 単体アプリ（macOS） | `~/Library/Application Support/jp.inbound.microdata-analyzer/data_local` |
+| 単体アプリ（Linux） | `~/.local/share/jp.inbound.microdata-analyzer/data_local` |
+| ローカルWeb開発形態 | `inbound_app_v2/data_local` |
+
+- 環境変数 `INBOUND_DATA_DIR` を設定して起動すると、任意のフォルダへ差し替え可能です（単体アプリ・ローカルWeb共通）。
+- 単体アプリ実行中は、アプリ内の「**7. 使い方**」タブにも現在使用中のデータフォルダパスが表示されます。
+
+### 8.4 アプリの更新方法
+- 単体アプリは **Tauri updater** による署名付き自動更新に対応しており、GitHub Releases の `latest.json` を参照して更新を確認します。
+- アプリ内の「**7. 使い方**」タブにある「**更新を確認**」ボタンから新バージョンの有無を確認し、更新がある場合は署名検証のうえでダウンロード・適用できます。
+- 更新適用後にアプリを再起動してください。上記の利用者データフォルダ内のデータ・設定はそのまま引き継がれます。
+- 通信制限のある環境では、GitHub Releases から最新版のインストーラを手動ダウンロードして上書きインストールしてください。
+
+### 8.5 配布・運用担当者向け: updater 署名鍵の生成手順と保管方法
+自動更新の改ざんを防ぐため、OS署名とは別に Tauri updater 用の公開鍵・秘密鍵ペアを設定します（詳細は [docs/RELEASE.md](docs/RELEASE.md) を参照）。
+
+1. **鍵ペアの生成（リポジトリ外の安全な場所へ保存）**:
+   ```bash
+   npx @tauri-apps/cli signer generate -w ~/.tauri/inbound-microdata.key
+   # または
+   cargo tauri signer generate -w ~/.tauri/inbound-microdata.key
+   ```
+2. **公開鍵のみ設定ファイルへ記載**:
+   - 生成された `~/.tauri/inbound-microdata.key.pub` の内容を、`inbound_app_v2/src-tauri/tauri.conf.json` の `plugins.updater.pubkey` へ設定します。
+3. **秘密鍵の保管（リポジトリへ絶対に入れない）**:
+   - **秘密鍵（`inbound-microdata.key`）とパスワードは、絶対にリポジトリへコミット・公開しないでください。**
+   - GitHub リポジトリの **Settings → Secrets and variables → Actions** に、次の2つの Secret として登録します。
+     - `TAURI_SIGNING_PRIVATE_KEY`（秘密鍵ファイルの全文）
+     - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`（設定したパスワード）
+   - 秘密鍵の原本はパスワードマネージャ等の安全な場所へバックアップ保管してください。
+
+---
+
+## 9. 開発・検証用の起動方法（ローカルWeb形態・サイドカービルド）
+
+開発・検証時は従来どおりローカルWeb構成（バックエンド `127.0.0.1:8000` ＋ Vite開発サーバー `localhost:5173`）で動作します。環境変数 `INBOUND_API_TOKEN` が未設定のときは認証なしで従来どおり利用できます。
 
 ### 前提環境
 - Python 3.11 以上（3.12 推奨）
-- Node.js 18 以上（npm 同梱）
+- Node.js 18 以上（npm 同梱、Tauri ビルド時は 22 推奨）
+- 単体アプリビルド時のみ追加: Rust ツールチェーン（`rustup` / `cargo`）、`pyinstaller`
 
 ### 1) バックエンドの起動
 ```bash
@@ -144,9 +211,13 @@ source .venv/bin/activate   # Windows (PowerShell): .venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
-- データ保存先を変更したい場合は、起動前に環境変数 `INBOUND_DATA_DIR` を設定してください（未指定時は `inbound_app_v2/data_local/`）。
+- データ保存先を変更したい場合は `INBOUND_DATA_DIR`、トークン認証を有効にしたい場合は `INBOUND_API_TOKEN` を設定してください。
   ```bash
   INBOUND_DATA_DIR=/path/to/my_data_dir uvicorn app.main:app --host 127.0.0.1 --port 8000
+  ```
+- サイドカー用エントリーポイントでの直接起動（引数または環境変数で指定）:
+  ```bash
+  python sidecar_main.py --host 127.0.0.1 --port 8000 --data-dir /path/to/my_data_dir
   ```
 
 ### 2) フロントエンドの起動（別ターミナル）
@@ -161,27 +232,17 @@ npm run dev
   npm run build
   ```
 
----
+### 3) サイドカーと Tauri 単体アプリのビルド
+```bash
+# Python サイドカー（PyInstaller onedir）を src-tauri/binaries/ へ配置
+cd inbound_app_v2/backend
+pip install -r requirements.txt pyinstaller
+python build_sidecar.py
 
-## 9. 未署名配布時の警告回避手順（将来の単体アプリ配布向け）
-
-> **注意**: **現行版（Phase 5時点）は上記「8. 起動方法」のローカルWeb形態のみであり、未署名の単体実行バイナリ・インストーラは配布していません。**  
-> 以下は、将来の単体アプリ化（Tauri v2 ＋ Pythonサイドカー形式、仕様書第9.1節）においてOSのコード署名・公証を付けずに配布した場合に利用者が実施する一般手順です。
-
-### Windows: SmartScreen の警告が出た場合
-1. 「Windows によって PC が保護されました」と表示されたら、左側の「**詳細情報**」をクリックします。
-2. 発行元・アプリ名を確認したうえで、「**実行**」をクリックします。
-
-### macOS: Gatekeeper の警告が出た場合
-- **方法A（右クリックから開く）**:
-  1. Finder でアプリを **右クリック**（または `Control` キーを押しながらクリック）し、「**開く**」を選びます。
-  2. 確認ダイアログが表示されたら「**開く**」をクリックします。
-- **方法B（システム設定から許可する）**:
-  1. 一度アプリを起動してブロックされた後、「**システム設定**」→「**プライバシーとセキュリティ**」を開きます。
-  2. 下部のセキュリティ欄に表示される「このまま開く」をクリックし、認証して起動します。
-
-### Windows: WebView2 ランタイムが無い場合（オフライン環境等）
-単体アプリ版（Tauri v2）は Windows 標準の Microsoft Edge WebView2 ランタイムを使用します（Evergreen ブートストラッパ方式、ランタイム非同梱）。Windows 11 や更新済みの Windows 10 には通常導入済みですが、未導入またはオフライン環境で起動できない場合は、インターネット接続可能なPCで Microsoft 公式ページから「**Microsoft Edge WebView2 ランタイム（固定バージョンまたは Evergreen スタンドアロン インストーラ）**」を取得し、対象PCへコピーしてインストールしてください。
+# Tauri v2 アプリをビルド（詳細は docs/RELEASE.md を参照）
+cd ..
+npx @tauri-apps/cli build
+```
 
 ---
 

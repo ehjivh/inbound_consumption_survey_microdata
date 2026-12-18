@@ -1,3 +1,10 @@
+import { useState } from 'react'
+import {
+  checkTauriUpdates,
+  getInjectedApiConfig,
+  installTauriUpdate,
+  isTauriEnvironment,
+} from '../api'
 import { SOURCE_CREDIT } from '../format'
 
 type Props = {
@@ -6,8 +13,53 @@ type Props = {
   onGoSettings: () => void
 }
 
-/** アプリ内ヘルプ（利用手順・読み方・出典義務・禁止事項・ドリルダウン制限）。README.md と整合させる。 */
+/** アプリ内ヘルプ（利用手順・読み方・出典義務・禁止事項・単体アプリ運用）。README.md と整合させる。 */
 export default function HelpGuide({ onGoData, onGoCompare, onGoSettings }: Props) {
+  const isTauri = isTauriEnvironment()
+  const runtimeCfg = getInjectedApiConfig()
+  const [updateBusy, setUpdateBusy] = useState(false)
+  const [updateStatus, setUpdateStatus] = useState('')
+  const [updateError, setUpdateError] = useState('')
+  const [pendingVersion, setPendingVersion] = useState<string | null>(null)
+
+  const handleCheckUpdate = async () => {
+    setUpdateBusy(true)
+    setUpdateError('')
+    setUpdateStatus('')
+    setPendingVersion(null)
+    try {
+      const res = await checkTauriUpdates()
+      if (res.available && res.version) {
+        setPendingVersion(res.version)
+        setUpdateStatus(`新しいバージョン ${res.version} が利用可能です（現在: ${res.currentVersion}）。`)
+      } else {
+        setUpdateStatus(`最新バージョンです（現在: ${res.currentVersion}）。`)
+      }
+    } catch (e: unknown) {
+      setUpdateError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setUpdateBusy(false)
+    }
+  }
+
+  const handleInstallUpdate = async () => {
+    setUpdateBusy(true)
+    setUpdateError('')
+    try {
+      const installed = await installTauriUpdate()
+      if (installed) {
+        setUpdateStatus('更新を適用しました。アプリを再起動してください。取り込み済みデータは保持されます。')
+        setPendingVersion(null)
+      } else {
+        setUpdateStatus('適用可能な更新はありませんでした。')
+      }
+    } catch (e: unknown) {
+      setUpdateError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setUpdateBusy(false)
+    }
+  }
+
   return (
     <section className="panel">
       <h2 className="panel-title">使い方・利用上の注意</h2>
@@ -27,7 +79,7 @@ export default function HelpGuide({ onGoData, onGoCompare, onGoSettings }: Props
           </li>
           <li>
             <strong>取り込み（「1. データ管理」タブ）</strong>:
-            ダウンロードしたフォルダのパスを指定する「フォルダ一括取り込み」または「個別アップロード」で取り込みます。
+            ダウンロードしたフォルダを指定する「フォルダ一括取り込み」または「個別アップロード」で取り込みます。
             自動判定された調査種別（A1・B1等）・年・四半期・速報区分を確認してから実行してください。
             取り込み後は「取り込みレポート」で列の整合・欠損状況・補完注記を確認できます。
           </li>
@@ -117,9 +169,69 @@ export default function HelpGuide({ onGoData, onGoCompare, onGoSettings }: Props
         </ul>
       </div>
 
+      <div className="step-box">
+        <div className="detail-title">5. 単体アプリ（Windows / macOS）の初回起動・データ保存先・更新</div>
+        <ul style={{ margin: '6px 0 0', paddingLeft: 20, lineHeight: 1.7, fontSize: '0.88rem' }}>
+          <li>
+            <strong>初回起動時のOS警告回避（未署名配布時）</strong>:
+            OSコード署名・公証は任意のため、未署名版では初回起動時にOSの保護警告が表示される場合があります。
+            Windows（SmartScreen）は「<strong>詳細情報</strong>」→「<strong>実行</strong>」、
+            macOS（Gatekeeper）はアプリを「<strong>右クリック → 開く</strong>」または
+            「<strong>システム設定 → プライバシーとセキュリティ → このまま開く</strong>」で許可してください。
+            WindowsでWebView2ランタイムが未導入（オフライン環境等）の場合は、Microsoft公式のWebView2ランタイムを別途導入してください。
+          </li>
+          <li>
+            <strong>データフォルダの場所（更新しても消えません）</strong>:
+            取り込んだParquetキャッシュ・地域定義・設定はアプリ本体の外にある利用者データフォルダに保存されます（環境変数 <code>INBOUND_DATA_DIR</code> で変更可）。
+            <ul style={{ margin: '4px 0', paddingLeft: 18 }}>
+              <li>Windows: <code>%APPDATA%\jp.inbound.microdata-analyzer\data_local</code></li>
+              <li>macOS: <code>~/Library/Application Support/jp.inbound.microdata-analyzer/data_local</code></li>
+              <li>ローカルWeb開発時: <code>inbound_app_v2/data_local</code></li>
+              {runtimeCfg?.dataDir && (
+                <li><strong>現在の保存先:</strong> <code>{runtimeCfg.dataDir}</code></li>
+              )}
+            </ul>
+          </li>
+          <li>
+            <strong>セキュリティ（ローカル完結）</strong>:
+            単体アプリではバックエンドを <code>127.0.0.1</code> の空きポートでのみ起動し、起動ごとのランダムトークン（<code>X-API-Token</code>）で同一PC上の他プロセスからのアクセスを防ぎます。
+          </li>
+          <li>
+            <strong>アプリの更新方法</strong>:
+            単体アプリは GitHub Releases による署名付き自動更新（Tauri updater）に対応しています。更新を適用しても利用者データフォルダ内の個票キャッシュ・設定は消えません。
+          </li>
+        </ul>
+        {isTauri && (
+          <div style={{ marginTop: 10 }}>
+            <div className="action-row">
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={updateBusy}
+                onClick={handleCheckUpdate}
+              >
+                {updateBusy ? '確認中...' : '更新を確認'}
+              </button>
+              {pendingVersion && (
+                <button
+                  type="button"
+                  className="btn-primary"
+                  disabled={updateBusy}
+                  onClick={handleInstallUpdate}
+                >
+                  v{pendingVersion} をダウンロードして更新
+                </button>
+              )}
+            </div>
+            {updateStatus && <p className="message ok" style={{ marginTop: 6 }}>{updateStatus}</p>}
+            {updateError && <p className="message error" style={{ marginTop: 6 }}>{updateError}</p>}
+          </div>
+        )}
+      </div>
+
       <p className="meta-note" style={{ marginTop: 12 }}>
-        詳しい起動方法、設定の詳細、将来の単体アプリ配布時のOS警告回避手順（SmartScreen / Gatekeeper / WebView2）については、
-        プロジェクト直下の <code>README.md</code> を参照してください。
+        インストール手順、updater署名鍵の生成・保管方法（秘密鍵はリポジトリに入れず GitHub Secrets へ保管）、
+        リリース手順の詳細は <code>README.md</code> および <code>docs/RELEASE.md</code> を参照してください。
       </p>
     </section>
   )

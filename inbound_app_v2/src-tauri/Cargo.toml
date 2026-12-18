@@ -1,0 +1,25 @@
+[package]
+name = "inbound-microdata-analyzer"
+version = "0.1.0"
+description = "観光庁『インバウンド消費動向調査』個票分析アプリ（ローカル完結型デスクトップシェル）"
+authors = ["inbound_app_v2 contributors"]
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+rand = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-shell = "2"
+tauri-plugin-updater = "2"
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

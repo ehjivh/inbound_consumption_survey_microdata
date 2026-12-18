@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import {
-  detectIngest, fetchIngestReport, registerIngestFolder, scanIngestFolder,
-  uploadIngest,
+  detectIngest, fetchIngestReport, isTauriEnvironment, pickFolderInTauri,
+  registerIngestFolder, scanIngestFolder, uploadIngest,
 } from '../api'
 import { SOURCE_CREDIT, datasetLabel } from '../format'
 import type { AggregateSettingsInput } from '../types'
@@ -255,6 +255,19 @@ export default function DataManagement({ datasets, settings, onOpenSettings, onC
       <div className="action-row">
         <input value={folder} onChange={(e) => setFolder(e.target.value)}
           placeholder="フォルダのパス（例: C:\Users\...\インバウンド消費動向調査）" style={{ flex: 1 }} />
+        {isTauriEnvironment() && (
+          <button
+            type="button"
+            className="btn-ghost"
+            disabled={busy}
+            onClick={() => run(async () => {
+              const picked = await pickFolderInTauri()
+              if (picked) setFolder(picked)
+            })}
+          >
+            フォルダを選択
+          </button>
+        )}
         <button className="btn-secondary" onClick={onScan} disabled={!folder || busy}>判定する</button>
         <button className="btn-primary" onClick={onRegister}
           disabled={confirmedPaths.size === 0 || busy}>確認した期を取り込む</button>

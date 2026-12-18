@@ -60,8 +60,9 @@ def _csv_lazy(path: Path, vlist: VariableList) -> pl.LazyFrame:
 
 
 class DatasetRegistry:
-    def __init__(self, root: str | Path):
-        self.root = Path(os.environ.get("INBOUND_DATA_DIR", root))
+    def __init__(self, root: str | Path, *, respect_env: bool = True):
+        env_dir = os.environ.get("INBOUND_DATA_DIR", "").strip() if respect_env else ""
+        self.root = Path(env_dir) if env_dir else Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
         self.manifest_path = self.root / "manifest.json"
 

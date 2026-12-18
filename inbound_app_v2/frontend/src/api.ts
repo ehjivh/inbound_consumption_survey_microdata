@@ -15,12 +15,103 @@ import type {
 } from './types'
 
 const fallbackBaseURL = import.meta.env.DEV ? '' : 'http://127.0.0.1:8000'
-const resolvedBaseURL = import.meta.env.VITE_API_BASE_URL ?? fallbackBaseURL
+const defaultBaseURL = import.meta.env.VITE_API_BASE_URL ?? fallbackBaseURL
+const defaultApiToken = import.meta.env.VITE_API_TOKEN?.trim() || ''
+
+export function isTauriEnvironment(): boolean {
+  if (typeof window === 'undefined') return false
+  return Boolean(window.__INBOUND_API__ || window.__TAURI__ || window.__TAURI_INTERNALS__)
+}
+
+export function getInjectedApiConfig(): InboundApiConfig | null {
+  if (typeof window === 'undefined') return null
+  return window.__INBOUND_API__ ?? null
+}
+
+let cachedTauriConfig: InboundApiConfig | null = null
+let tauriConfigPromise: Promise<InboundApiConfig | null> | null = null
+
+async function resolveTauriApiConfig(): Promise<InboundApiConfig | null> {
+  if (typeof window === 'undefined') return null
+  if (window.__INBOUND_API__?.baseUrl) {
+    cachedTauriConfig = window.__INBOUND_API__
+    return cachedTauriConfig
+  }
+  if (cachedTauriConfig) return cachedTauriConfig
+  const invoke = window.__TAURI__?.core?.invoke
+  if (!invoke) return null
+  if (!tauriConfigPromise) {
+    tauriConfigPromise = invoke<InboundApiConfig>('get_api_config')
+      .then((cfg) => {
+        if (cfg?.baseUrl) {
+          cachedTauriConfig = cfg
+          window.__INBOUND_API__ = cfg
+        }
+        return cachedTauriConfig
+      })
+      .catch(() => null)
+  }
+  return tauriConfigPromise
+}
+
+const initialInjected = getInjectedApiConfig()
+const resolvedBaseURL = initialInjected?.baseUrl || defaultBaseURL
+const initialToken = initialInjected?.token?.trim() || defaultApiToken
 
 const client = axios.create({
   baseURL: resolvedBaseURL,
-  timeout: 180000
+  timeout: 180000,
+  headers: initialToken ? { 'X-API-Token': initialToken } : undefined
 })
+
+client.interceptors.request.use(async (config) => {
+  if (isTauriEnvironment()) {
+    const tauriCfg = await resolveTauriApiConfig()
+    if (tauriCfg?.baseUrl) {
+      config.baseURL = tauriCfg.baseUrl
+    }
+    const token = tauriCfg?.token?.trim()
+    if (token) {
+      config.headers.set('X-API-Token', token)
+    }
+  } else if (defaultApiToken && !config.headers.has('X-API-Token')) {
+    config.headers.set('X-API-Token', defaultApiToken)
+  }
+  return config
+})
+
+export async function pickFolderInTauri(): Promise<string | null> {
+  if (!isTauriEnvironment() || typeof window === 'undefined') return null
+  const dialogOpen = window.__TAURI__?.dialog?.open
+  if (dialogOpen) {
+    const selected = await dialogOpen({ directory: true, multiple: false })
+    return typeof selected === 'string' ? selected : null
+  }
+  const invoke = window.__TAURI__?.core?.invoke
+  if (invoke) {
+    const selected = await invoke<string | string[] | null>('plugin:dialog|open', {
+      options: { directory: true, multiple: false }
+    })
+    return typeof selected === 'string' ? selected : null
+  }
+  return null
+}
+
+export async function checkTauriUpdates(): Promise<TauriUpdateCheckResult> {
+  const invoke = typeof window !== 'undefined' ? window.__TAURI__?.core?.invoke : undefined
+  if (!invoke) {
+    throw new Error('更新確認は単体アプリ（Tauri）環境でのみ利用できます。')
+  }
+  return invoke<TauriUpdateCheckResult>('check_for_updates')
+}
+
+export async function installTauriUpdate(): Promise<boolean> {
+  const invoke = typeof window !== 'undefined' ? window.__TAURI__?.core?.invoke : undefined
+  if (!invoke) {
+    throw new Error('更新適用は単体アプリ（Tauri）環境でのみ利用できます。')
+  }
+  return invoke<boolean>('install_update')
+}
 
 export async function fetchStatus(): Promise<StatusResponse> {
   const { data } = await client.get('/api/system/status')
