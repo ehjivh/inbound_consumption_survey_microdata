@@ -100,3 +100,64 @@ export type DrilldownResponse = {
   records: number
   rows: DrilldownRow[]
 }
+
+// --- Phase 4 人ベース・時系列 ---
+export type AggregateSettingsInput = {
+  weighted: boolean
+  small_n_threshold: number
+  small_n_mode: 'warn' | 'suppress'
+  missing_rate_threshold: number
+}
+
+export type SegmentChoice = {
+  code: string
+  label: string
+}
+
+export type SegmentAxis = {
+  key: string
+  label: string
+  primary: boolean
+  variable: string | null
+  available: boolean
+  unavailable_reason: string
+  choices: SegmentChoice[]
+}
+
+export type PeopleAxesResponse = {
+  source_credit: string
+  dataset_id: string | null
+  survey: string
+  axes: SegmentAxis[]
+}
+
+export type TimeSeriesMetricCatalogItem = {
+  key: string
+  label: string
+  unit: string
+  calculable: boolean
+  note: string
+  default_selected: boolean
+}
+
+export type TimeSeriesCatalogResponse = {
+  source_credit: string
+  survey: string
+  metrics: TimeSeriesMetricCatalogItem[]
+  composition_axes: Array<{ key: string; label: string }>
+}
+
+export type TimeSeriesChange = {
+  calculable: boolean
+  reason: string
+  baseline_dataset_id: string | null
+  baseline_period_label: string | null
+  diff: number | null
+  ratio: number | null
+  pct_change: number | null
+  share_diff_points: number | null
+  missing_rate_diff: number | null
+  missing_rate_weighted_diff: number | null
+  flags: string[]
+  note: string
+}

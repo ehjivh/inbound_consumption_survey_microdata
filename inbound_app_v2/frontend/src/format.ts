@@ -106,4 +106,40 @@ export function formatCell(cell: CellLike | null | undefined): string {
   return `${parts[0]}（${parts.slice(1).join('、')}）`
 }
 
+/** 分母・無回答内訳・感度範囲の詳細文字列。各表の「詳細」欄で共通利用する。 */
+export function formatCellDetail(cell: CellLike | null | undefined): string {
+  if (!cell) return '-'
+  const bits: string[] = []
+  if (cell.denominator) bits.push(`分母: ${cell.denominator}`)
+  bits.push(`全体${(cell.n_total ?? 0).toLocaleString('ja-JP')}人`)
+  bits.push(`有効${(cell.n_valid ?? 0).toLocaleString('ja-JP')}人`)
+  if (cell.n_matched != null) bits.push(`該当${cell.n_matched.toLocaleString('ja-JP')}人`)
+  if (cell.n_unknown) bits.push(`不明${cell.n_unknown.toLocaleString('ja-JP')}人`)
+  if (cell.n_unspent) bits.push(`未支出(-99)${cell.n_unspent.toLocaleString('ja-JP')}人`)
+  else if (cell.n_not_applicable) bits.push(`非該当${cell.n_not_applicable.toLocaleString('ja-JP')}人`)
+  if (cell.n_blank) bits.push(`空欄${cell.n_blank.toLocaleString('ja-JP')}人`)
+  if (cell.missing_rate != null) {
+    bits.push(`無回答等（非加重）${(cell.missing_rate * 100).toFixed(1)}%`)
+  }
+  if (cell.missing_rate_weighted != null) {
+    bits.push(`無回答等（加重）${(cell.missing_rate_weighted * 100).toFixed(1)}%`)
+  }
+  if (cell.sensitivity) {
+    const zeroLabel = cell.unit.includes('円') ? '0円' : '0'
+    bits.push(
+      `感度範囲: 無回答を${zeroLabel}とみなすと${formatValue(cell.sensitivity.zero_imputed, cell.unit)}`
+      + `（平均補完時は${formatValue(cell.sensitivity.mean_imputed, cell.unit)}）`
+    )
+  }
+  if (cell.note) bits.push(cell.note)
+  return bits.join('／')
+}
+
+export function formatPctChange(pct: number | null | undefined): string {
+  if (pct === null || pct === undefined) return '-'
+  const v = pct * 100
+  const sign = v > 0 ? '+' : ''
+  return `${sign}${v.toFixed(1)}%`
+}
+
 export const SOURCE_CREDIT = '観光庁『インバウンド消費動向調査』個票データより算出'

@@ -138,3 +138,26 @@ def test_real_variable_lists(name, expected_vars):
     assert len(vlist.places) == 3267
     codes = {p["place_code"] for p in vlist.places}
     assert "2790005" in codes  # 関西空港
+
+
+def test_string_choice_codes_not_nulled(tmp_path):
+    """FS1・A2_2 のような文字列コード列が取り込みで欠損化しないこと（Phase 4レビュー）。"""
+    from app.ingest.registry import _csv_lazy
+    from app.ingest.variable_list import Variable, VariableList
+
+    csv_path = tmp_path / "data.csv"
+    csv_path.write_text("FS1,A2_2,H1\nKIX,NRT,5\nNRT,KIX,-98\n", encoding="utf-8")
+    vlist = VariableList(
+        variables=[
+            Variable(4, "FS1", "調査港", "カテゴリ",
+                     choices={"KIX": "関西国際空港", "NRT": "成田国際空港"}),
+            Variable(13, "A2_2", "入国空港・海港コード", "カテゴリ",
+                     choices={"KIX": "関西国際空港", "NRT": "成田国際空港"}),
+            Variable(20, "H1", "満足度", "カテゴリ",
+                     choices={"5": "満足", "-98": "不明"}),
+        ],
+        places=[], prefectures=[], sheet_names=[], imputation_note=None)
+    df = _csv_lazy(csv_path, vlist).collect()
+    assert df["FS1"].to_list() == ["KIX", "NRT"]
+    assert df["A2_2"].to_list() == ["NRT", "KIX"]
+    assert df["H1"].to_list() == [5.0, -98.0]

@@ -13,8 +13,10 @@ from .routers.datasets import router as datasets_router
 from .routers.exports import router as exports_router
 from .regions.definitions import RegionStore
 from .routers.ingest import router as ingest_router
+from .routers.people import router as people_router
 from .routers.regions import router as regions_router
 from .routers.system import router as system_router
+from .routers.timeseries import router as timeseries_router
 
 
 def create_app() -> FastAPI:
@@ -44,6 +46,8 @@ def create_app() -> FastAPI:
     app.include_router(ingest_router)
     app.include_router(aggregate_router)
     app.include_router(regions_router)
+    app.include_router(people_router)
+    app.include_router(timeseries_router)
 
     @app.get("/")
     def root() -> dict[str, str]:

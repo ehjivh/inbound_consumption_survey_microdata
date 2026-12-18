@@ -233,3 +233,37 @@ export async function importRegion(definition: Record<string, unknown>) {
   const { data } = await client.post('/api/regions/import', definition)
   return data
 }
+
+// --- Phase 4 人ベース分析 ---
+export async function fetchPeopleAxes(datasetId?: string, survey?: string) {
+  const { data } = await client.get('/api/people/axes', {
+    params: {
+      ...(datasetId ? { dataset_id: datasetId } : {}),
+      ...(survey ? { survey } : {}),
+    },
+  })
+  return data
+}
+
+export async function fetchPeopleProfile(body: Record<string, unknown>) {
+  const { data } = await client.post('/api/people/profile', body)
+  return data
+}
+
+export async function comparePeople(body: Record<string, unknown>) {
+  const { data } = await client.post('/api/people/compare', body)
+  return data
+}
+
+// --- Phase 4 時系列分析 ---
+export async function fetchTimeSeriesCatalog(survey = 'A1') {
+  const { data } = await client.get('/api/timeseries/catalog', {
+    params: { survey },
+  })
+  return data
+}
+
+export async function analyzeTimeSeries(body: Record<string, unknown>) {
+  const { data } = await client.post('/api/timeseries/analyze', body)
+  return data
+}

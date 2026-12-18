@@ -33,10 +33,22 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+def _is_numeric_code(code: str) -> bool:
+    try:
+        float(code)
+        return True
+    except (TypeError, ValueError):
+        return False
+
+
 def _csv_lazy(path: Path, vlist: VariableList) -> pl.LazyFrame:
     overrides: dict[str, pl.DataType] = {}
     for v in vlist.variables:
-        dtype = pl.Utf8 if v.var_type in ("文字列", "日付") else pl.Float64
+        # FS1・A2_2 のように変数型が「カテゴリ」でも選択肢コードが文字列
+        # （KIX・NRT等）の列は文字列として読む。数値型で読むと欠損化する。
+        has_string_choice = any(not _is_numeric_code(c) for c in v.choices)
+        dtype = (pl.Utf8 if v.var_type in ("文字列", "日付") or has_string_choice
+                 else pl.Float64)
         for c in v.expanded_names or [v.name]:
             overrides[c] = dtype
     # 変数リストにない列は文字列として保持し、レポートで明示する（黙って落とさない）

@@ -61,11 +61,18 @@ def _apply_filters(df: pl.DataFrame, ctx: DatasetContext,
         if col not in df.columns:
             raise AggregateError(f"フィルタ変数が存在しない: {name}")
         series = df[col]
-        if series.dtype == pl.Utf8:
+        if series.dtype == pl.Null:
+            mask = pl.Series([False] * df.height, dtype=pl.Boolean)
+        elif series.dtype == pl.Utf8:
             mask = series.is_in([str(v) for v in values])
         else:
+            try:
+                num_vals = [float(v) for v in values]
+            except (TypeError, ValueError) as exc:
+                raise AggregateError(
+                    f"フィルタ値が数値列 {name}（{col}）と一致しない: {values}") from exc
             numeric = series.cast(pl.Float64, strict=False)
-            mask = numeric.is_in([float(v) for v in values])
+            mask = numeric.is_in(num_vals)
         df = df.filter(mask.fill_null(False))
         applied.append({"filter": name, "variable": col, "values": values})
     return df, applied

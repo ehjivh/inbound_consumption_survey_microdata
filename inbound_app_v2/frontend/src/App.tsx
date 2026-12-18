@@ -3,7 +3,9 @@ import AggregateCheck from './components/AggregateCheck'
 import DataManagement, { type IngestDataset } from './components/DataManagement'
 import ErrorBoundary from './components/ErrorBoundary'
 import { SOURCE_CREDIT, datasetLabel } from './format'
+import PeopleAnalysis from './components/PeopleAnalysis'
 import RegionCompare from './components/RegionCompare'
+import TimeSeriesView from './components/TimeSeriesView'
 import ReactECharts from 'echarts-for-react'
 import {
   downloadReport,
@@ -169,7 +171,7 @@ function App() {
   const [metadataPrefectures, setMetadataPrefectures] = useState<File | null>(null)
 
   const [busy, setBusy] = useState(false)
-  const [tab, setTab] = useState<'data' | 'region' | 'indicators' | 'legacy'>('data')
+  const [tab, setTab] = useState<'data' | 'region' | 'people' | 'timeseries' | 'indicators' | 'legacy'>('data')
   const [legacyInitialized, setLegacyInitialized] = useState(false)
   const [ingestDatasets, setIngestDatasets] = useState<IngestDataset[]>([])
   const [ingestError, setIngestError] = useState('')
@@ -527,7 +529,7 @@ function App() {
         <h1 className="hero-title">インバウンド消費動向 可視化ダッシュボード</h1>
         <p className="hero-sub">
           観光庁『インバウンド消費動向調査』の個票CSVと変数リスト（xlsx）をローカルで取り込み、
-          ウェイトバック集計による地域比較・特色の読み取り・基本指標の確認を行います。
+          ウェイトバック集計による地域比較・人ベース分析・時系列推移・基本指標の確認を行います。
           個票データはこのPC内でのみ処理され、外部へ送信されません。
         </p>
         <div className="status-row">
@@ -538,8 +540,14 @@ function App() {
           </div>
         </div>
         <nav className="action-row" aria-label="画面切替">
-          {([['data', '1. データ管理'], ['region', '2. 地域比較'],
-             ['indicators', '3. 基本指標'], ['legacy', '旧画面（参考）']] as const)
+          {([
+            ['data', '1. データ管理'],
+            ['region', '2. 地域比較'],
+            ['people', '3. 人ベース'],
+            ['timeseries', '4. 時系列'],
+            ['indicators', '5. 基本指標'],
+            ['legacy', '旧画面（参考）'],
+          ] as const)
             .map(([key, label]) => (
               <button key={key} className={tab === key ? 'btn-primary' : 'btn-ghost'}
                 onClick={() => setTab(key)}>{label}</button>
@@ -562,13 +570,15 @@ function App() {
           onGoCompare={() => setTab('region')} />
       )}
       {tab === 'region' && <RegionCompare datasets={ingestDatasets} />}
+      {tab === 'people' && <PeopleAnalysis datasets={ingestDatasets} />}
+      {tab === 'timeseries' && <TimeSeriesView datasets={ingestDatasets} />}
       {tab === 'indicators' && <AggregateCheck datasets={ingestDatasets} />}
       {tab === 'legacy' && (<>
 
       <section className="panel" role="note">
         <div className="message error">
           旧試作画面（非加重・参考用）：この画面は旧仕様の単純集計であり、ウェイトバック・欠損コード（-98/-99）の区別・小標本警告に対応していません。
-          公式な分析・報告には「1. データ管理」「2. 地域比較」「3. 基本指標」タブを使用してください。
+          公式な分析・報告には「1. データ管理」「2. 地域比較」「3. 人ベース」「4. 時系列」「5. 基本指標」タブを使用してください。
         </div>
       </section>
 
