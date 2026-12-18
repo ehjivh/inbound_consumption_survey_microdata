@@ -103,11 +103,15 @@ class DatasetRegistry:
         weight_col = {"A1": "WEIGHT", "B1": "WEIGHT_PH1_CALIB"}.get(identity.survey)
         breakdowns = compute_missing(cached, vlist.missing_specs(),
                                      weight_col=weight_col, threshold=missing_threshold)
+        weight_cols = [c for c in columns
+                       if c.startswith("WEIGHT") and "RATIO" not in c]
         weight_sums = {}
-        for c in columns:
-            if c.startswith("WEIGHT") and "RATIO" not in c:
-                weight_sums[c] = cached.select(
-                    pl.col(c).cast(pl.Float64, strict=False).sum()).collect().item()
+        if weight_cols:
+            sum_df = cached.select([
+                pl.col(c).cast(pl.Float64, strict=False).sum().alias(c)
+                for c in weight_cols
+            ]).collect()
+            weight_sums = {c: sum_df[c].item() for c in weight_cols}
 
         warnings: list[str] = []
         if missing_cols:
@@ -161,14 +165,18 @@ class DatasetRegistry:
         return report
 
     def ingest_folder(self, folder: str | Path,
-                      confirmed_ids: set[str] | None = None) -> list[dict]:
-        """フォルダ一括配置。判定できた候補のみ、確認済みIDに限って取り込む。"""
+                      confirmed_ids: set[str] | None = None,
+                      confirmed_csv_paths: set[str] | None = None) -> list[dict]:
+        """フォルダ一括配置。判定できた候補のみ、確認済みID（またはCSVパス）に限って取り込む。"""
         reports = []
         for cand in scan_folder(folder):
             ident = cand.identity
             if not ident.dataset_id or not cand.xlsx_path:
                 continue
-            if confirmed_ids is not None and ident.dataset_id not in confirmed_ids:
+            if confirmed_csv_paths is not None:
+                if cand.csv_path not in confirmed_csv_paths:
+                    continue
+            elif confirmed_ids is not None and ident.dataset_id not in confirmed_ids:
                 continue
             reports.append(self.ingest(cand.csv_path, cand.xlsx_path, ident))
         return reports

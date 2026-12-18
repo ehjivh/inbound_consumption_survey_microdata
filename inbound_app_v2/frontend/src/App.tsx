@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type ChangeEvent } from 'react'
 import AggregateCheck from './components/AggregateCheck'
 import DataManagement, { type IngestDataset } from './components/DataManagement'
+import ErrorBoundary from './components/ErrorBoundary'
 import { SOURCE_CREDIT, datasetLabel } from './format'
 import RegionCompare from './components/RegionCompare'
 import ReactECharts from 'echarts-for-react'
@@ -169,12 +170,17 @@ function App() {
 
   const [busy, setBusy] = useState(false)
   const [tab, setTab] = useState<'data' | 'region' | 'indicators' | 'legacy'>('data')
+  const [legacyInitialized, setLegacyInitialized] = useState(false)
   const [ingestDatasets, setIngestDatasets] = useState<IngestDataset[]>([])
+  const [ingestError, setIngestError] = useState('')
   const refreshIngest = async () => {
     try {
       const data = await fetchIngestDatasets()
       setIngestDatasets(data.datasets ?? [])
-    } catch { /* バックエンド未起動時は空のまま */ }
+      setIngestError('')
+    } catch {
+      setIngestError('バックエンドに接続できません。バックエンドサーバーが起動しているか確認してください。')
+    }
   }
   useEffect(() => { void refreshIngest() }, [])
   const [message, setMessage] = useState<{ type: 'ok' | 'error'; text: string } | null>(null)
@@ -209,6 +215,8 @@ function App() {
   }
 
   useEffect(() => {
+    if (tab !== 'legacy' || legacyInitialized) return
+    setLegacyInitialized(true)
     const boot = async () => {
       try {
         setBusy(true)
@@ -218,7 +226,7 @@ function App() {
           await refreshAllCharts(filters)
         }
       } catch (error) {
-        setMessage({ type: 'error', text: `初期化に失敗しました: ${String(error)}` })
+        setMessage({ type: 'error', text: `旧画面の初期化に失敗しました: ${String(error)}` })
       } finally {
         setBusy(false)
       }
@@ -226,10 +234,10 @@ function App() {
 
     void boot()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [tab, legacyInitialized])
 
   useEffect(() => {
-    if (!status?.ready) return
+    if (tab !== 'legacy' || !status?.ready) return
 
     const run = async () => {
       try {
@@ -244,7 +252,7 @@ function App() {
 
     void run()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [flowDirection, spendingGroupBy, satisfactionGroupBy])
+  }, [tab, flowDirection, spendingGroupBy, satisfactionGroupBy])
 
   const onMultiSelect = (field: keyof GlobalFilters, event: ChangeEvent<HTMLSelectElement>) => {
     const values = Array.from(event.target.selectedOptions).map((o) => o.value)
@@ -518,8 +526,9 @@ function App() {
       <section className="hero">
         <h1 className="hero-title">インバウンド消費動向 可視化ダッシュボード</h1>
         <p className="hero-sub">
-          個票CSVをローカルで統合し、フィルタ・周遊動態・消費・満足度・時系列・ドリルダウンを一気通貫で分析します。
-          raw フォルダ一括読み込みと、任意CSVアップロードの両方に対応しています。
+          観光庁『インバウンド消費動向調査』の個票CSVと変数リスト（xlsx）をローカルで取り込み、
+          ウェイトバック集計による地域比較・特色の読み取り・基本指標の確認を行います。
+          個票データはこのPC内でのみ処理され、外部へ送信されません。
         </p>
         <div className="status-row">
           <div className="pill">
@@ -538,6 +547,16 @@ function App() {
         </nav>
       </section>
 
+      {ingestError && (
+        <section className="panel" role="alert">
+          <div className="message error">{ingestError}</div>
+          <div className="action-row">
+            <button className="btn-secondary" onClick={() => void refreshIngest()}>再接続を試す</button>
+          </div>
+        </section>
+      )}
+
+      <ErrorBoundary key={tab}>
       {tab === 'data' && (
         <DataManagement datasets={ingestDatasets} onChanged={refreshIngest}
           onGoCompare={() => setTab('region')} />
@@ -545,6 +564,13 @@ function App() {
       {tab === 'region' && <RegionCompare datasets={ingestDatasets} />}
       {tab === 'indicators' && <AggregateCheck datasets={ingestDatasets} />}
       {tab === 'legacy' && (<>
+
+      <section className="panel" role="note">
+        <div className="message error">
+          旧試作画面（非加重・参考用）：この画面は旧仕様の単純集計であり、ウェイトバック・欠損コード（-98/-99）の区別・小標本警告に対応していません。
+          公式な分析・報告には「1. データ管理」「2. 地域比較」「3. 基本指標」タブを使用してください。
+        </div>
+      </section>
 
       <section className="panel">
         <h2 className="panel-title">1. データ投入</h2>
@@ -860,6 +886,7 @@ function App() {
         </div>
       </section>
       </>)}
+      </ErrorBoundary>
       <footer className="meta-note" style={{ padding: '16px 4px' }}>
         {SOURCE_CREDIT}。個票データはこのPC内でのみ処理されます。
       </footer>

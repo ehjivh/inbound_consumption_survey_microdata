@@ -258,7 +258,7 @@ def test_ratio_of_means_inherits_denominator_flags_and_finalizes():
     assert "欠損率警告" in cell.flags
     assert cell.missing_rate == pytest.approx(35 / 40)  # 高い方
     assert "共通有効行に限定しない" in cell.denominator
-    assert "総額単体の指標とは定義が異なる" in cell.note
+    assert "分子の金額-99は未支出（0円）として分母に含める" in cell.note
     assert "欠損率は分子" in cell.note
     assert len(cell.flags) == len(set(cell.flags))
 
@@ -293,7 +293,7 @@ def test_indicators_per_night_denominator_wording():
     assert per_night["denominator"].startswith(
         "1人当たり旅行支出（-99未支出を0円として含む全回答者平均）÷平均泊数")
     assert "両方が有効" not in per_night["denominator"]
-    assert "総額単体の指標とは定義が異なる" in per_night["note"]
+    assert "分子の金額-99は未支出（0円）として分母に含める" in per_night["note"]
 
 
 # 5. 構成比の n_valid（分母）と n_matched（該当）の分離

@@ -621,10 +621,12 @@ class DataStore:
             table = payload.get("rows", [])
             file_name = "drilldown.csv"
 
+        from .ingest.registry import SOURCE_CREDIT
+        credit_line = f"# {SOURCE_CREDIT}（旧試作画面・非加重参考値）\n"
         if not table:
-            return file_name, ""
+            return file_name, credit_line
 
-        csv_text = pl.DataFrame(table).write_csv()
+        csv_text = credit_line + pl.DataFrame(table).write_csv()
         return file_name, csv_text
 
     def _find_default_csv_files(self) -> list[Path]:

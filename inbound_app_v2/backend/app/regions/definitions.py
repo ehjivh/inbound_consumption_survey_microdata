@@ -100,6 +100,18 @@ def definition_prefectures(definition: dict) -> list[int]:
     return sorted(prefs)
 
 
+def is_single_prefecture_definition(definition: dict) -> bool:
+    """単一都道府県そのものの定義か（市区町村・スポット・空港・除外条件を含まない）。"""
+    return (
+        len(definition.get("prefecture_nos") or []) == 1
+        and not (definition.get("places") or [])
+        and not (definition.get("airport_codes") or [])
+        and not (definition.get("must_match_airport_codes") or [])
+        and not (definition.get("exclude_place_codes") or [])
+        and not (definition.get("exclude_if_place_codes") or [])
+    )
+
+
 class RegionStore:
     """利用者定義のJSON保存。プリセットは常に先頭に含める。"""
 

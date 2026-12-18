@@ -147,9 +147,22 @@ export async function scanIngestFolder(folder: string) {
   const { data } = await client.post('/api/ingest/scan-folder', { folder })
   return data
 }
-export async function registerIngestFolder(folder: string, confirmedIds: string[]) {
+export async function registerIngestFolder(
+  folder: string,
+  confirmedIds: string[],
+  confirmedCsvPaths?: string[],
+) {
   const { data } = await client.post('/api/ingest/register-folder', {
-    folder, confirmed_ids: confirmedIds
+    folder,
+    confirmed_ids: confirmedIds,
+    ...(confirmedCsvPaths ? { confirmed_csv_paths: confirmedCsvPaths } : {}),
+  })
+  return data
+}
+export async function detectIngest(csvName: string, xlsxName = '') {
+  const { data } = await client.post('/api/ingest/detect', {
+    csv_name: csvName,
+    xlsx_name: xlsxName,
   })
   return data
 }
@@ -189,14 +202,21 @@ export async function compareRegion(body: Record<string, unknown>) {
   const { data } = await client.post('/api/regions/compare', body)
   return data
 }
-export async function uploadIngest(csv: File, xlsx: File, survey: string,
-    year: number, quarter: number) {
+export async function uploadIngest(
+  csv: File,
+  xlsx: File,
+  survey: string,
+  year: number,
+  quarter: number,
+  release?: string,
+) {
   const form = new FormData()
   form.append('csv_file', csv)
   form.append('xlsx_file', xlsx)
   form.append('survey', survey)
   form.append('year', String(year))
   form.append('quarter', String(quarter))
+  if (release) form.append('release', release)
   const { data } = await client.post('/api/ingest/upload', form)
   return data
 }

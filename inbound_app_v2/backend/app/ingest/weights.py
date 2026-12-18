@@ -69,7 +69,11 @@ def _resolve_b1(var: Variable) -> WeightResolution:
         return WeightResolution(name, ["WEIGHT_F1"], "専用", note="設問F1")
     if re.match(r"^F2(\D|$)", name):
         return WeightResolution(name, ["WEIGHT_F2"], "専用", note="設問F2")
-    # 都道府県別支出・泊数（第2相）: *_pref_X 展開列
+    # C1_pref_X 等は都道府県訪問フラグ・訪問地（第1相）であり、第2相支出ではない
+    if name.startswith("C1_"):
+        return WeightResolution(name, ["WEIGHT_PH1_CALIB"], "B1第1相",
+                                note="訪問地・都道府県訪問フラグ（第1相）")
+    # 都道府県別支出・泊数（第2相）: *_pref_X 展開列（C1除く）
     if "_pref_X" in name:
         m = re.match(r"^C4([a-k])", name)
         ratio = _B1_RATIO.get(m.group(1)) if m else None

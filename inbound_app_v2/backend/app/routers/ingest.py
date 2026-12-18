@@ -30,7 +30,8 @@ class ScanRequest(BaseModel):
 
 class RegisterFolderRequest(BaseModel):
     folder: str
-    confirmed_ids: list[str]  # 確認フローで利用者が承認した dataset_id のみ
+    confirmed_ids: list[str] = []  # 確認フローで利用者が承認した dataset_id のみ
+    confirmed_csv_paths: list[str] | None = None  # 同一期・別速報混在時の個別CSV指定用
 
 
 @router.get("/datasets")
@@ -56,10 +57,18 @@ def scan_folder(request: Request, body: ScanRequest) -> dict:
 def register_folder(request: Request, body: RegisterFolderRequest) -> dict:
     try:
         reports = _registry(request).ingest_folder(
-            body.folder, confirmed_ids=set(body.confirmed_ids))
+            body.folder,
+            confirmed_ids=set(body.confirmed_ids),
+            confirmed_csv_paths=(set(body.confirmed_csv_paths)
+                                 if body.confirmed_csv_paths is not None else None))
     except IngestError as e:
         raise HTTPException(400, str(e)) from e
     return {"reports": reports, "source_credit": SOURCE_CREDIT}
+
+
+_VALID_SURVEYS = ("A1", "B1", "B2")
+_VALID_RELEASES = ("1次速報", "2次速報", "確報")
+_QUARTER_PERIOD = {1: "1-3月期", 2: "4-6月期", 3: "7-9月期", 4: "10-12月期"}
 
 
 @router.post("/upload")
@@ -71,8 +80,19 @@ async def upload(request: Request,
                  quarter: Annotated[int, Form()],
                  release: Annotated[str | None, Form()] = None) -> dict:
     """個別アップロード。survey/year/quarter は確認フローで確定した値を受ける。"""
+    if survey not in _VALID_SURVEYS:
+        raise HTTPException(400, "調査種別は A1 / B1 / B2 のいずれかを指定してください")
+    if not 2000 <= year <= 2100:
+        raise HTTPException(400, "調査年は 2000〜2100 の範囲で指定してください")
+    if not 1 <= quarter <= 4:
+        raise HTTPException(400, "四半期は 1〜4 を指定してください")
+    clean_release = (release or "").strip() or None
+    if clean_release is not None and clean_release not in _VALID_RELEASES:
+        raise HTTPException(400, "速報区分は 1次速報 / 2次速報 / 確報 のいずれかを指定してください")
+    period_label = f"{year}年{_QUARTER_PERIOD[quarter]}"
     identity = Identity(survey=survey, year=year, quarter=quarter,
-                        period_label=None, release=release, evidence=["利用者確認済み"])
+                        period_label=period_label, release=clean_release,
+                        evidence=["利用者確認済み"])
     with tempfile.TemporaryDirectory() as tmp:
         csv_path = Path(tmp) / Path(csv_file.filename or "data.csv").name
         xlsx_path = Path(tmp) / Path(xlsx_file.filename or "variables.xlsx").name

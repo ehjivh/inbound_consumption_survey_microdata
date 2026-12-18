@@ -7,7 +7,7 @@
 """
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import Literal
 
 import polars as pl
@@ -329,20 +329,28 @@ def composition(df: pl.DataFrame, value_col: str, spec: MissingSpec,
     特色ランキングの順位付け可否は分母 n（n_valid）で判定する
     （regions/compare.py と一致させる規則）。
     """
-    values = _numeric(df, value_col)
-    cls = _classify(values, spec)
-    w = _weight_series(df, weight_columns, settings)
+    base_cell, cls, values, w = _base_cell(
+        df, value_col, spec, weight_columns, settings, "割合", "有効回答")
+    if extra_flags:
+        base_cell.flags.extend(extra_flags)
     valid = cls["valid"]
     w_valid = float(w.filter(valid).sum())
-    codes = sorted({float(v) for v in values.filter(valid).to_list() if v is not None}
-                   | {float(k) for k in (choices or {})
-                      if str(k).replace(".", "", 1).replace("-", "", 1).isdigit()})
+    missing_codes = {float(x) for x in (spec.unknown, spec.not_applicable)
+                     if x is not None}
+    codes = sorted(
+        ({float(v) for v in values.filter(valid).to_list() if v is not None}
+         | {float(k) for k in (choices or {})
+            if str(k).replace(".", "", 1).replace("-", "", 1).isdigit()})
+        - missing_codes
+    )
     out = []
     for code in codes:
         mask = valid & (values == code).fill_null(False)
-        cell, _, _, _ = _base_cell(df, value_col, spec, weight_columns, settings,
-                                   "割合", "有効回答")
-        cell.flags.extend(extra_flags or [])
+        cell = replace(
+            base_cell,
+            weight_columns=list(base_cell.weight_columns),
+            flags=list(base_cell.flags),
+        )
         cell.n_matched = int(mask.sum())
         cell.weighted_denominator = w_valid
         cell.value = float(w.filter(mask).sum()) / w_valid if w_valid > 0 else None
@@ -401,7 +409,11 @@ def ratio_of_means(df: pl.DataFrame, numerator_col: str, numerator_spec: Missing
     den_cell = weighted_mean(df, denominator_col, denominator_spec, weight_columns,
                              settings, unit=unit, denominator=denominator,
                              extra_flags=extra_flags)
-    cell = num_cell
+    cell = replace(
+        num_cell,
+        weight_columns=list(num_cell.weight_columns),
+        flags=list(num_cell.flags),
+    )
     # 分母側（泊数・滞在日数）の小標本・欠損率警告も継承する
     for f in den_cell.flags:
         if f not in cell.flags:
@@ -417,6 +429,14 @@ def ratio_of_means(df: pl.DataFrame, numerator_col: str, numerator_spec: Missing
     cell.missing_rate = _max_rate(num_cell.missing_rate, den_cell.missing_rate)
     cell.missing_rate_weighted = _max_rate(num_cell.missing_rate_weighted,
                                            den_cell.missing_rate_weighted)
+    # 欠損内訳件数も高い方の側へ合わせ、分子・分母それぞれの内訳を注記へ明示する
+    num_r = num_cell.missing_rate if num_cell.missing_rate is not None else -1.0
+    den_r = den_cell.missing_rate if den_cell.missing_rate is not None else -1.0
+    if den_r > num_r:
+        cell.n_unknown = den_cell.n_unknown
+        cell.n_not_applicable = den_cell.n_not_applicable
+        cell.n_blank = den_cell.n_blank
+        cell.n_unspent = den_cell.n_unspent
     _add_missing_flag(cell, settings)
     if "共通有効行" not in cell.denominator:
         cell.denominator = (cell.denominator
@@ -424,10 +444,13 @@ def ratio_of_means(df: pl.DataFrame, numerator_col: str, numerator_spec: Missing
     base_note = note or "平均同士の比（公表値の定義）"
     cell.note = (
         base_note
-        + "。分子の金額-99は未支出（0円）として分母に含めるため、"
-          "-99を分母から除く総額単体の指標とは定義が異なる"
+        + "。分子の金額-99は未支出（0円）として分母に含める"
         + f"。欠損率は分子{_fmt_rate(num_cell.missing_rate)}・"
-          f"分母{_fmt_rate(den_cell.missing_rate)}の高い方を表示")
+          f"分母{_fmt_rate(den_cell.missing_rate)}の高い方を表示"
+        + f"（分子内訳: 有効{num_cell.n_valid}・不明{num_cell.n_unknown}・"
+          f"未支出{num_cell.n_unspent}・空欄{num_cell.n_blank}／"
+          f"分母内訳: 有効{den_cell.n_valid}・不明{den_cell.n_unknown}・"
+          f"非該当{den_cell.n_not_applicable}・空欄{den_cell.n_blank}）")
     cell.n_valid = min(num_cell.n_valid, den_cell.n_valid)
     cell.n_matched = None
     # 単一の分母ウェイト合計は存在しないため、分子側の値を残さない
@@ -436,6 +459,13 @@ def ratio_of_means(df: pl.DataFrame, numerator_col: str, numerator_spec: Missing
         cell.value = num_cell.value / den_cell.value
     else:
         cell.value = None
+        if den_cell.value == 0:
+            if "算出不能" not in cell.flags:
+                cell.flags.append("算出不能")
+            cell.note += "。分母の平均が0のため算出不能"
+        elif "表示抑制（標本不足）" not in cell.flags \
+                and "算出不能" not in cell.flags:
+            cell.flags.append("算出不能")
     cell.sensitivity = None
     # n_valid を min に更新した後に小標本判定をやり直す
     return _finalize(cell, settings)

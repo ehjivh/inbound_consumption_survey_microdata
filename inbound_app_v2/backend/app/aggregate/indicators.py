@@ -202,7 +202,7 @@ def _indicators_a1(ctx, df, settings, prefecture_no, group_df=None) -> dict:
     else:
         out["visit_rate"] = _cell_dict(not_calculable(
             "対象地域が未指定（地域定義はPhase 3）。prefecture_no指定で都道府県訪問率を算出", "割合"))
-    # 支出総額（パッケージ配分加算後を主、旅行中支出を併記）
+    # 支出総額（パッケージ配分加算後を主、旅行中支出を併記。金額-99は未支出0円として分母に含める）
     for key, col, note in [
             ("spending_total_per_person", "F_g_P", "パッケージ配分加算後総額"),
             ("spending_travel_per_person", "F_g", "旅行中支出総額（パッケージ配分前）")]:
@@ -210,7 +210,8 @@ def _indicators_a1(ctx, df, settings, prefecture_no, group_df=None) -> dict:
             weights, flags = ctx.weight_columns(col)
             out[key] = _cell_dict(weighted_mean(
                 gdf, col, ctx.spec(col), weights, settings, unit="円/人",
-                denominator="金額の有効回答者", extra_flags=flags, note=note))
+                denominator="全回答者（-99未支出と0円を含む、不明・空欄を除く）",
+                extra_flags=flags, note=note, na_as_zero=True))
         else:
             out[key] = _cell_dict(not_calculable(f"{col}列がない", "円/人"))
     if "F_g_P" in gdf.columns and "泊数" in gdf.columns:
@@ -307,28 +308,34 @@ def _indicators_b1(ctx, df, settings, prefecture_no, group_df=None) -> dict:
             unit="人", condition=(values == 1).fill_null(False),
             denominator="訪問地フラグの有効回答者（第1相ウェイト）"))
     # 都道府県別総額・泊数（第2相ウェイト。総額に比推定係数はない）
+    # 非対象行（WEIGHT_PH2_{no} が 0 または欠損）が n_valid・欠損率・小標本判定へ
+    # 混入しないよう、第2相対象行に絞ってから集計する
     total_col = f"C4総額_pref_{no}"
     ph2 = f"WEIGHT_PH2_{no}"
-    if total_col in df.columns:
+    ph2_df = df.filter(
+        (df[ph2].cast(pl.Float64, strict=False) > 0).fill_null(False)
+    ) if ph2 in df.columns else df
+    if total_col in ph2_df.columns:
         out["spending_total_per_person"] = _cell_dict(weighted_mean(
-            df, total_col, ctx.spec(total_col), [ph2], settings, unit="円/人",
-            denominator="当該都道府県の第2相回答者（金額の有効回答）",
-            note=f"{PREFECTURE_NAMES[no - 1]}での1人1回当たり旅行消費単価（第2相ウェイト）"))
+            ph2_df, total_col, ctx.spec(total_col), [ph2], settings, unit="円/人",
+            denominator="当該都道府県の第2相回答者（-99未支出と0円を含む、不明・空欄を除く）",
+            note=f"{PREFECTURE_NAMES[no - 1]}での1人1回当たり旅行消費単価（第2相ウェイト）",
+            na_as_zero=True))
     nights_col = f"C3_pref_{no}"
-    if nights_col in df.columns:
+    if nights_col in ph2_df.columns:
         out["avg_nights_prefecture"] = _cell_dict(weighted_mean(
-            df, nights_col, ctx.spec(nights_col), [ph2], settings, unit="泊",
+            ph2_df, nights_col, ctx.spec(nights_col), [ph2], settings, unit="泊",
             denominator="当該都道府県の第2相回答者（泊数の有効回答）",
             note=f"{PREFECTURE_NAMES[no - 1]}での平均泊数"))
-    if total_col in df.columns and nights_col in df.columns:
+    if total_col in ph2_df.columns and nights_col in ph2_df.columns:
         out["spending_per_night"] = _cell_dict(ratio_of_means(
-            df, total_col, ctx.spec(total_col), nights_col, ctx.spec(nights_col),
+            ph2_df, total_col, ctx.spec(total_col), nights_col, ctx.spec(nights_col),
             [ph2], settings, unit="円/人泊",
             denominator="当該都道府県での1人当たり旅行支出（-99未支出を0円として含む第2相回答者平均）÷当該都道府県での平均泊数（有効回答平均）",
             note="平均同士の比（公表値の定義）"))
-    if total_col in df.columns and "滞在日数" in df.columns:
+    if total_col in ph2_df.columns and "滞在日数" in ph2_df.columns:
         out["spending_per_day"] = _cell_dict(ratio_of_means(
-            df, total_col, ctx.spec(total_col), "滞在日数", ctx.spec("滞在日数"),
+            ph2_df, total_col, ctx.spec(total_col), "滞在日数", ctx.spec("滞在日数"),
             [ph2], settings, unit="円/人日",
             denominator="当該都道府県での1人当たり旅行支出（-99未支出を0円として含む第2相回答者平均）÷平均滞在日数（日本全体の有効回答平均）",
             note="平均同士の比。分母は日本全体の滞在日数である点に注意"))
@@ -336,11 +343,11 @@ def _indicators_b1(ctx, df, settings, prefecture_no, group_df=None) -> dict:
     for key, label, template, ratio in B1_CATEGORIES:
         col = template.format(no=no)
         entry: dict = {"label": label, "variable": col}
-        if col in df.columns:
+        if col in ph2_df.columns:
             weights = [ph2] + ([ratio] if ratio else [])
             flags = [] if ratio else [TRANSPORT_RATIO_FLAG]
             entry.update({k: _cell_dict(c) for k, c in purchase_cells(
-                df, col, ctx.spec(col), weights, settings, flags,
+                ph2_df, col, ctx.spec(col), weights, settings, flags,
                 denominator_weight_columns=[ph2]).items()})
             entry["denominator_note"] = (
                 "分母は当該都道府県の第2相ウェイト合計（手引きの例式）"

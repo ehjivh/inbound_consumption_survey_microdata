@@ -5,7 +5,7 @@ export type CellLike = {
   unit: string
   n_valid: number
   n_total: number
-  n_matched?: number
+  n_matched?: number | null
   n_unspent?: number
   n_unknown?: number
   n_not_applicable?: number
@@ -34,36 +34,52 @@ export function datasetLabel(id: string): string {
   return `${m[2]}年${QUARTER_LABEL[m[3]]}・${SURVEY_LABEL[m[1]]}`
 }
 
+const UNIT_SUFFIX: Record<string, string> = {
+  '円/人': '円',
+  '円/購入者': '円',
+  '円/人泊': '円/泊',
+  '円/人日': '円/日',
+  '泊': '泊',
+  '日': '日',
+  '人': '人',
+  '点': '点',
+}
+
+function suffixFor(unit: string): string {
+  if (unit in UNIT_SUFFIX) return UNIT_SUFFIX[unit]
+  return unit.replace('/人', '').replace('/購入者', '')
+}
+
 function decimalsFor(unit: string): number {
-  if (unit.includes('泊') || unit.includes('日')) return 1
-  if (unit.includes('点') || unit.includes('スコア')) return 2
+  if (unit === '泊' || unit === '日') return 1
+  if (unit === '点' || unit.includes('スコア')) return 2
   return 0
 }
 
-export function formatValue(value: number | null, unit: string): string {
+export function formatValue(value: number | null | undefined, unit: string): string {
   if (value === null || value === undefined) return '-'
   if (unit === '割合') return `${(value * 100).toFixed(1)}%`
   const d = decimalsFor(unit)
   const num = value.toLocaleString('ja-JP', {
     minimumFractionDigits: d, maximumFractionDigits: d,
   })
-  const suffix = unit.replace('/人', '').replace('/購入者', '')
+  const suffix = suffixFor(unit)
   return suffix ? `${num}${suffix}` : num
 }
 
 /** 差の表示。割合はポイント（pt）、それ以外は単位付き符号表示。 */
 export function formatDiff(
-  diff: number | null, shareDiffPoints: number | null, unit: string,
+  diff: number | null | undefined, shareDiffPoints: number | null | undefined, unit: string,
 ): string {
   if (unit === '割合') {
-    if (shareDiffPoints === null) return '-'
+    if (shareDiffPoints === null || shareDiffPoints === undefined) return '-'
     const sign = shareDiffPoints > 0 ? '+' : ''
     return `${sign}${shareDiffPoints.toFixed(1)}pt`
   }
-  if (diff === null) return '-'
+  if (diff === null || diff === undefined) return '-'
   const d = decimalsFor(unit)
   const sign = diff > 0 ? '+' : ''
-  const suffix = unit.replace('/人', '').replace('/購入者', '')
+  const suffix = suffixFor(unit)
   return `${sign}${diff.toLocaleString('ja-JP', {
     minimumFractionDigits: d, maximumFractionDigits: d,
   })}${suffix}`
@@ -71,15 +87,20 @@ export function formatDiff(
 
 export function formatCell(cell: CellLike | null | undefined): string {
   if (!cell) return '-'
-  if (cell.value === null) {
-    return cell.note ? `算出不能（${cell.note}）` : (cell.flags.join(' / ') || '算出不能')
+  if (cell.value === null || cell.value === undefined) {
+    if (cell.flags?.includes('表示抑制（標本不足）')) {
+      return '表示抑制（標本不足）'
+    }
+    return cell.note ? `算出不能（${cell.note}）` : ((cell.flags ?? []).join(' / ') || '算出不能')
   }
   const parts = [formatValue(cell.value, cell.unit)]
-  const n = cell.n_matched !== undefined
-    ? `該当${cell.n_matched.toLocaleString('ja-JP')}人／分母${cell.n_valid.toLocaleString('ja-JP')}人`
+  const showMatched = cell.n_matched != null
+    && !(cell.n_matched === cell.n_valid && cell.unit !== '割合' && cell.unit !== '人')
+  const n = showMatched
+    ? `該当${cell.n_matched!.toLocaleString('ja-JP')}人／分母${cell.n_valid.toLocaleString('ja-JP')}人`
     : `有効回答${cell.n_valid.toLocaleString('ja-JP')}人`
   parts.push(n)
-  if (cell.missing_rate !== null && cell.missing_rate > 0) {
+  if (cell.missing_rate != null && cell.missing_rate > 0) {
     parts.push(`無回答等${(cell.missing_rate * 100).toFixed(1)}%`)
   }
   return `${parts[0]}（${parts.slice(1).join('、')}）`

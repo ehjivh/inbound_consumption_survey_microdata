@@ -11,18 +11,53 @@ import type { IngestDataset } from './DataManagement'
 
 type Place = { code: string; name: string; prefecture_no: number | null }
 type Region = {
-  id: string; name: string; description?: string; preset?: boolean
-  prefecture_nos: number[]; places: Place[]; airport_codes: string[]
-  exclude_place_codes: string[]; target_se_rate?: number
+  id: string
+  name: string
+  description?: string
+  preset?: boolean
+  prefecture_nos: number[]
+  places: Place[]
+  airport_codes: string[]
+  exclude_place_codes: string[]
+  must_match_airport_codes?: string[]
+  exclude_if_place_codes?: string[]
+  target_se_rate?: number
+  prefecture_se_rates?: Array<{ prefecture_no: number; target_se_rate: number }>
 }
 type ContrastRow = {
-  key: string; label: string; section?: string
-  target: CellLike | null; comparison: CellLike | null
-  diff: number | null; ratio: number | null; share_diff_points: number | null
-  missing_rate_diff: number | null; flags: string[]
+  key: string
+  label: string
+  section?: string
+  target: CellLike | null
+  comparison: CellLike | null
+  diff: number | null
+  ratio: number | null
+  share_diff_points: number | null
+  missing_rate_diff: number | null
+  missing_rate_weighted_diff?: number | null
+  flags: string[]
 }
 
 const KPI_KEYS = ['visitors', 'avg_nights', 'spending_total_per_person', 'spending_per_night']
+
+function hasHighSeRate(r?: Region | null): boolean {
+  if (!r) return false
+  if (r.target_se_rate != null && r.target_se_rate >= 0.2) return true
+  return (r.prefecture_se_rates ?? []).some((p) => p.target_se_rate >= 0.2)
+}
+
+function isPrefectureWideDefinition(r?: Region | null): boolean {
+  if (!r) return false
+  const explicit = new Set(r.prefecture_nos ?? [])
+  if (explicit.size === 0) return false
+  const placePrefs = (r.places ?? [])
+    .map((p) => p.prefecture_no)
+    .filter((no): no is number => no != null)
+  const allCovered = placePrefs.every((no) => explicit.has(no))
+  return allCovered
+    && (r.must_match_airport_codes ?? []).length === 0
+    && (r.exclude_if_place_codes ?? []).length === 0
+}
 
 function cellDetail(cell: CellLike | null): string {
   if (!cell) return ''
@@ -37,10 +72,23 @@ function cellDetail(cell: CellLike | null): string {
     bits.push(`無回答等（加重）${(cell.missing_rate_weighted * 100).toFixed(1)}%`)
   }
   if (cell.sensitivity) {
-    bits.push(`感度範囲: 無回答を0円とみなすと${formatValue(cell.sensitivity.zero_imputed, cell.unit)}`)
+    const zeroLabel = cell.unit.includes('円') ? '0円' : '0'
+    bits.push(
+      `感度範囲: 無回答を${zeroLabel}とみなすと${formatValue(cell.sensitivity.zero_imputed, cell.unit)}`
+      + `（平均補完時は${formatValue(cell.sensitivity.mean_imputed, cell.unit)}）`
+    )
   }
   if (cell.note) bits.push(cell.note)
   return bits.join('／')
+}
+
+function kpiDisplayValue(cell: CellLike | null): string {
+  if (!cell) return '-'
+  if (cell.value === null || cell.value === undefined) {
+    if (cell.flags?.includes('表示抑制（標本不足）')) return '表示抑制（標本不足）'
+    return '算出不能'
+  }
+  return formatValue(cell.value, cell.unit)
 }
 
 /** 地域比較画面: ①データ ②地域 ③比較対象を選んで、特色と現状を読む。 */
@@ -56,13 +104,18 @@ export default function RegionCompare({ datasets }: { datasets: IngestDataset[] 
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [showAllRanking, setShowAllRanking] = useState(false)
+  // 地域定義編集フォーム
   const [editId, setEditId] = useState<string | null>(null)
   const [formName, setFormName] = useState('')
   const [formPrefs, setFormPrefs] = useState<number[]>([])
   const [formPlaces, setFormPlaces] = useState<Place[]>([])
   const [formAirports, setFormAirports] = useState('')
   const [formExcludes, setFormExcludes] = useState('')
+  const [formMustAirports, setFormMustAirports] = useState('')
+  const [formExcludeIfPlaces, setFormExcludeIfPlaces] = useState('')
   const [placeQuery, setPlaceQuery] = useState('')
+  const [placePrefFilter, setPlacePrefFilter] = useState<string>('')
   const [placeHits, setPlaceHits] = useState<any[]>([])
 
   const reloadRegions = () => fetchRegions().then((data) => {
@@ -83,9 +136,16 @@ export default function RegionCompare({ datasets }: { datasets: IngestDataset[] 
   }, [regions, targetId, otherId])
 
   const target = regions.find((r) => r.id === targetId)
+  const prefWide = isPrefectureWideDefinition(target)
+
+  useEffect(() => {
+    if (prefWide && mode === 'same_prefecture_other') {
+      setMode('outside')
+    }
+  }, [prefWide, mode])
 
   const onRun = async () => {
-    setBusy(true); setError('')
+    setBusy(true); setError(''); setMessage('')
     try {
       const data = await compareRegion({
         dataset_ids: [datasetId], target_id: targetId,
@@ -93,6 +153,7 @@ export default function RegionCompare({ datasets }: { datasets: IngestDataset[] 
         other_region_id: mode === 'other_region' ? otherId : undefined,
       })
       setResult(data)
+      setShowAllRanking(false)
       setMessage(`${data.weighted_label}／${data.survey}`)
     } catch (e: any) {
       setError(e?.response?.data?.detail
@@ -101,26 +162,40 @@ export default function RegionCompare({ datasets }: { datasets: IngestDataset[] 
   }
 
   const onSearchPlaces = async () => {
-    const data = await searchPlaces(placeQuery)
-    setPlaceHits(data.places ?? [])
-    if (data.note) setMessage(data.note)
+    setError('')
+    try {
+      const prefNo = placePrefFilter ? Number(placePrefFilter) : undefined
+      const data = await searchPlaces(placeQuery, prefNo)
+      setPlaceHits(data.places ?? [])
+      if (data.note) setMessage(data.note)
+    } catch (e: any) {
+      setError(e?.response?.data?.detail ?? '訪問地の検索に失敗しました。')
+    }
   }
 
   const onSave = async () => {
+    setError(''); setMessage('')
+    const splitCodes = (s: string) => s.split(/[,\s]+/).filter(Boolean)
     const definition = {
-      name: formName, prefecture_nos: formPrefs, places: formPlaces,
-      airport_codes: formAirports.split(/[,\s]+/).filter(Boolean),
-      exclude_place_codes: formExcludes.split(/[,\s]+/).filter(Boolean),
+      name: formName,
+      prefecture_nos: formPrefs,
+      places: formPlaces,
+      airport_codes: splitCodes(formAirports),
+      exclude_place_codes: splitCodes(formExcludes),
+      must_match_airport_codes: splitCodes(formMustAirports),
+      exclude_if_place_codes: splitCodes(formExcludeIfPlaces),
     }
     try {
       if (editId) await updateRegion(editId, definition)
       else await createRegion(definition)
       setEditId(null); setFormName(''); setFormPrefs([]); setFormPlaces([])
       setFormAirports(''); setFormExcludes('')
+      setFormMustAirports(''); setFormExcludeIfPlaces('')
       await reloadRegions()
       setMessage('地域定義を保存しました')
-    } catch {
-      setError('保存に失敗しました。名前と構成要素（都道府県・訪問地・空港）を確認してください。')
+    } catch (e: any) {
+      setError(e?.response?.data?.detail
+        ?? '保存に失敗しました。名前と構成要素（都道府県・訪問地・空港）を確認してください。')
     }
   }
 
@@ -131,23 +206,48 @@ export default function RegionCompare({ datasets }: { datasets: IngestDataset[] 
     setFormPlaces(r.places ?? [])
     setFormAirports((r.airport_codes ?? []).join(', '))
     setFormExcludes((r.exclude_place_codes ?? []).join(', '))
+    setFormMustAirports((r.must_match_airport_codes ?? []).join(', '))
+    setFormExcludeIfPlaces((r.exclude_if_place_codes ?? []).join(', '))
+  }
+
+  const onDelete = async () => {
+    if (!target || target.preset) return
+    if (!window.confirm(`地域定義「${target.name}」を削除しますか？`)) return
+    setError(''); setMessage('')
+    try {
+      await deleteRegion(target.id)
+      setTargetId('')
+      await reloadRegions()
+      setMessage(`地域定義「${target.name}」を削除しました`)
+    } catch (e: any) {
+      setError(e?.response?.data?.detail ?? '地域定義の削除に失敗しました。')
+    }
   }
 
   const onExport = async () => {
     if (!target) return
-    const data = await exportRegion(target.id)
-    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url; a.download = `${target.name}.json`; a.click()
-    URL.revokeObjectURL(url)
+    setError('')
+    try {
+      const data = await exportRegion(target.id)
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url; a.download = `${target.name}.json`; a.click()
+      URL.revokeObjectURL(url)
+    } catch (e: any) {
+      setError(e?.response?.data?.detail ?? '地域定義の書き出しに失敗しました。')
+    }
   }
+
   const onImport = async (file: File) => {
+    setError(''); setMessage('')
     try {
       await importRegion(JSON.parse(await file.text()))
       await reloadRegions()
       setMessage('地域定義を読み込みました')
-    } catch { setError('地域定義ファイルの読み込みに失敗しました。') }
+    } catch (e: any) {
+      setError(e?.response?.data?.detail ?? '地域定義ファイルの読み込みに失敗しました。')
+    }
   }
 
   const contrast: ContrastRow[] = result?.contrast ?? []
@@ -155,7 +255,8 @@ export default function RegionCompare({ datasets }: { datasets: IngestDataset[] 
     .map((k) => contrast.find((r) => r.key === k))
     .filter(Boolean) as ContrastRow[]
   const sections = [...new Set(contrast.map((r) => r.section ?? '指標'))]
-  const ranking: any[] = (result?.feature_ranking ?? []).slice(0, 15)
+  const allRanking: any[] = result?.feature_ranking ?? []
+  const ranking: any[] = showAllRanking ? allRanking : allRanking.slice(0, 15)
   const maxDiff = Math.max(1, ...ranking.map((e) => Math.abs(e.share_diff_points ?? 0)))
 
   return (
@@ -178,7 +279,7 @@ export default function RegionCompare({ datasets }: { datasets: IngestDataset[] 
           <select value={targetId} onChange={(e) => setTargetId(e.target.value)}>
             {regions.map((r) => (
               <option key={r.id} value={r.id}>
-                {r.name}{r.target_se_rate && r.target_se_rate >= 0.2 ? '（誤差大きめ）' : ''}
+                {r.name}{hasHighSeRate(r) ? '（誤差大きめ）' : ''}
               </option>))}
           </select>
         </label>
@@ -187,7 +288,9 @@ export default function RegionCompare({ datasets }: { datasets: IngestDataset[] 
             <option value="outside">その地域以外（おすすめ）</option>
             <option value="nationwide">全国（その地域を含む）</option>
             <option value="other_region">別の地域と比べる</option>
-            <option value="same_prefecture_other">同じ都道府県の他地域</option>
+            <option value="same_prefecture_other" disabled={prefWide}>
+              同じ都道府県の他地域{prefWide ? '（市区町村・スポット定義用）' : ''}
+            </option>
           </select>
         </label>
         {mode === 'other_region' && (
@@ -196,13 +299,13 @@ export default function RegionCompare({ datasets }: { datasets: IngestDataset[] 
           </select>)}
         <button className="btn-primary" onClick={onRun} disabled={!datasetId || busy}>
           {busy ? '集計中…' : '比較する'}</button>
-        <span>{message}</span>
+        {message && <span className="meta-note">{message}</span>}
       </div>
       <p className="meta-note">全国調査（A1）は国籍や買物の詳しさ、地域調査（B1）は都道府県ごとの
         訪問者数や泊数に向いています。市区町村単位の地域は、訪問地の記録から判定します。</p>
       {target?.description && <p>{target.description}</p>}
-      {target?.target_se_rate != null && target.target_se_rate >= 0.2 && (
-        <p className="message error">この県は標本誤差が大きめの区分（目標標準誤差率20%）です。
+      {hasHighSeRate(target) && (
+        <p className="message error">この地域（または所属する都道府県）は標本誤差が大きめの区分（目標標準誤差率20%）を含みます。
           細かい属性に分けた数値の解釈には注意してください。</p>
       )}
       {error && <div className="message error">{error}</div>}
@@ -225,18 +328,38 @@ export default function RegionCompare({ datasets }: { datasets: IngestDataset[] 
           <input placeholder="除外コード（例: 2790005）" value={formExcludes}
             onChange={(e) => setFormExcludes(e.target.value)} />
         </div>
+        <div className="action-row">
+          <input placeholder="必須空港コード（例: KIX, 関西）" value={formMustAirports}
+            onChange={(e) => setFormMustAirports(e.target.value)} style={{ flex: 1 }} />
+          <input placeholder="訪問時に除外するコード（通過のみ判定用）" value={formExcludeIfPlaces}
+            onChange={(e) => setFormExcludeIfPlaces(e.target.value)} style={{ flex: 1 }} />
+        </div>
         <p className="meta-note">都道府県はCtrlキー（MacはCommandキー）を押しながら複数選べます。</p>
         <div className="action-row">
+          <select value={placePrefFilter} onChange={(e) => setPlacePrefFilter(e.target.value)}
+            aria-label="訪問地検索の都道府県絞り込み" style={{ width: 'auto' }}>
+            <option value="">すべての都道府県</option>
+            {prefectures.map((p) => (
+              <option key={p.no} value={p.no}>{p.name}</option>
+            ))}
+          </select>
           <input placeholder="訪問地を検索（名称またはコード）" value={placeQuery}
             onChange={(e) => setPlaceQuery(e.target.value)} />
-          <button onClick={onSearchPlaces}>訪問地を検索</button>
-          {placeHits.slice(0, 10).map((p: any) => (
-            <button key={p.place_code} onClick={() => setFormPlaces(
-              [...formPlaces.filter((x) => x.code !== p.place_code),
-               { code: p.place_code, name: p.place_name, prefecture_no: p.prefecture_no }])}>
-              + {p.place_name}
-            </button>))}
+          <button className="btn-secondary" onClick={onSearchPlaces}>訪問地を検索</button>
         </div>
+        {placeHits.length > 0 && (
+          <div className="action-row">
+            <span className="meta-note">
+              検索結果: {placeHits.length}件{placeHits.length > 10 ? '（上位10件を表示。都道府県やキーワードで絞り込めます）' : ''}
+            </span>
+            {placeHits.slice(0, 10).map((p: any) => (
+              <button key={p.place_code} className="btn-ghost" onClick={() => setFormPlaces(
+                [...formPlaces.filter((x) => x.code !== p.place_code),
+                 { code: p.place_code, name: p.place_name, prefecture_no: p.prefecture_no }])}>
+                + {p.place_name}（{p.place_code}）
+              </button>))}
+          </div>
+        )}
         <div className="action-row">
           <span>選択中の訪問地:</span>
           {formPlaces.length === 0 && <span>なし</span>}
@@ -247,19 +370,15 @@ export default function RegionCompare({ datasets }: { datasets: IngestDataset[] 
             </span>))}
           <button className="btn-primary" onClick={onSave}>
             {editId ? '定義を更新' : '定義を保存'}</button>
-          {target && <button onClick={() => onEdit(target)}>
+          {target && <button className="btn-ghost" onClick={() => onEdit(target)}>
             {target.preset ? '選択中の地域を複製して編集' : '選択中の定義を編集'}</button>}
           {target && !target.preset && (
-            <button onClick={async () => {
-              await deleteRegion(target.id)
-              setTargetId('')
-              reloadRegions()
-            }}>選択中の定義を削除</button>)}
-          {target && <button onClick={onExport}>定義をファイルへ書き出す</button>}
+            <button className="btn-ghost" onClick={onDelete}>選択中の定義を削除</button>)}
+          {target && <button className="btn-ghost" onClick={onExport}>定義をファイルへ書き出す</button>}
           <label>定義ファイルを読み込む
             <input type="file" accept=".json" onChange={(e) => {
               const f = e.target.files?.[0]
-              if (f) onImport(f)
+              if (f) void onImport(f)
             }} />
           </label>
         </div>
@@ -277,28 +396,55 @@ export default function RegionCompare({ datasets }: { datasets: IngestDataset[] 
             <>
               <h3>まず押さえる4指標</h3>
               <div className="kpi-grid">
-                {kpis.map((r) => (
-                  <div className="kpi-card" key={r.key}>
-                    <div className="kpi-label">{r.label}</div>
-                    <div className="kpi-value">{formatValue(r.target?.value ?? null, r.target?.unit ?? '')}</div>
-                    <div className="meta-note">
-                      {result.comparison_label}: {formatValue(r.comparison?.value ?? null, r.comparison?.unit ?? '')}
-                      （差 {formatDiff(r.diff, r.share_diff_points, r.target?.unit ?? '')}）
+                {kpis.map((r) => {
+                  const targetFlags = (r.target?.flags ?? []).filter((f) =>
+                    !(r.target?.value == null && f === '表示抑制（標本不足）'))
+                  return (
+                    <div className="kpi-card" key={r.key}>
+                      <div className="kpi-label">{r.label}</div>
+                      <div className="kpi-value">{kpiDisplayValue(r.target)}</div>
+                      <div className="meta-note">
+                        {result.comparison_label}: {kpiDisplayValue(r.comparison)}
+                        （差 {formatDiff(r.diff, r.share_diff_points, r.target?.unit ?? '')}）
+                      </div>
+                      {r.target && (
+                        <div className="meta-note">
+                          有効回答 {r.target.n_valid.toLocaleString('ja-JP')}人
+                          {r.target.missing_rate != null && r.target.missing_rate > 0
+                            ? `／無回答等 ${(r.target.missing_rate * 100).toFixed(1)}%` : ''}
+                        </div>
+                      )}
+                      {r.target?.value == null && r.target?.note && (
+                        <div className="meta-note">{r.target.note}</div>
+                      )}
+                      {targetFlags.length > 0 && (
+                        <div className="flag-warn">{targetFlags.join(' / ')}</div>
+                      )}
                     </div>
-                  </div>
-                ))}
+                  )
+                })}
               </div>
             </>
           )}
 
           <h3>特色ランキング（割合の差が大きい順）</h3>
           <p className="meta-note">対象地域と比較対象で割合の差（pt＝ポイント）が大きい項目です。
-            右に伸びるほど対象地域で割合が高く、左に伸びるほど低いことを示します。
-            回答者が少ない項目は順位から外しています。</p>
+            中央から右（緑）に伸びるほど対象地域で割合が高く、左（赤）に伸びるほど低いことを示します。
+            回答者が少ない項目は順位から外しています。
+            {allRanking.length > 0 && `（全${allRanking.length}件中 上位${ranking.length}件を表示）`}
+          </p>
+          {allRanking.length > 15 && (
+            <div className="action-row" style={{ marginBottom: 8 }}>
+              <button className="btn-ghost" onClick={() => setShowAllRanking(!showAllRanking)}>
+                {showAllRanking ? '上位15件に戻す' : `全${allRanking.length}件を表示`}
+              </button>
+            </div>
+          )}
           <div className="table-wrap">
             <table>
               <thead><tr><th>順位</th><th>項目</th><th>対象</th><th>比較</th>
-                <th>差</th><th>分母（対象/比較）</th><th>無回答率の差</th><th>注意</th></tr></thead>
+                <th>差</th><th>該当n（対象/比較）</th><th>分母（対象/比較）</th>
+                <th>無回答率の差</th><th>注意</th></tr></thead>
               <tbody>
                 {ranking.map((e: any) => (
                   <tr key={e.key}>
@@ -306,18 +452,38 @@ export default function RegionCompare({ datasets }: { datasets: IngestDataset[] 
                     <td>{(e.target_value * 100).toFixed(1)}%</td>
                     <td>{(e.comparison_value * 100).toFixed(1)}%</td>
                     <td>
-                      <span>{e.share_diff_points > 0 ? '+' : ''}{e.share_diff_points.toFixed(1)}pt</span>
-                      <span aria-hidden style={{
-                        display: 'inline-block', verticalAlign: 'middle', marginLeft: 6,
-                        height: 10, width: `${Math.abs(e.share_diff_points) / maxDiff * 80}px`,
-                        background: e.share_diff_points >= 0 ? '#2f7d4f' : '#b3543f',
-                      }} />
+                      <span style={{ display: 'inline-block', minWidth: 58 }}>
+                        {e.share_diff_points > 0 ? '+' : ''}{e.share_diff_points.toFixed(1)}pt
+                      </span>
+                      <span className="diverge-bar" aria-hidden>
+                        <span className="diverge-half diverge-left">
+                          {e.share_diff_points < 0 && (
+                            <span className="diverge-fill-neg" style={{
+                              width: `${Math.min(100, Math.abs(e.share_diff_points) / maxDiff * 100)}%`,
+                            }} />
+                          )}
+                        </span>
+                        <span className="diverge-half diverge-right">
+                          {e.share_diff_points > 0 && (
+                            <span className="diverge-fill-pos" style={{
+                              width: `${Math.min(100, Math.abs(e.share_diff_points) / maxDiff * 100)}%`,
+                            }} />
+                          )}
+                        </span>
+                      </span>
+                    </td>
+                    <td>
+                      {e.target_n_matched != null || e.comparison_n_matched != null
+                        ? `${e.target_n_matched != null ? e.target_n_matched.toLocaleString('ja-JP') : '-'}/${e.comparison_n_matched != null ? e.comparison_n_matched.toLocaleString('ja-JP') : '-'}人`
+                        : '-'}
                     </td>
                     <td>{e.target_denominator_n.toLocaleString('ja-JP')}/
                       {e.comparison_denominator_n.toLocaleString('ja-JP')}人</td>
                     <td>{e.missing_rate_diff === null ? '-'
                       : `${e.missing_rate_diff > 0 ? '+' : ''}${(e.missing_rate_diff * 100).toFixed(1)}pt`}</td>
-                    <td>{(e.flags ?? []).join(' / ')}</td>
+                    <td className={(e.flags?.length ?? 0) > 0 ? 'flag-warn' : ''}>
+                      {(e.flags ?? []).join(' / ')}
+                    </td>
                   </tr>))}
               </tbody>
             </table>
@@ -343,7 +509,9 @@ export default function RegionCompare({ datasets }: { datasets: IngestDataset[] 
                         <td>{r.ratio === null ? '-' : r.ratio.toFixed(2)}</td>
                         <td>{r.missing_rate_diff === null ? '-'
                           : `${r.missing_rate_diff > 0 ? '+' : ''}${(r.missing_rate_diff * 100).toFixed(1)}pt`}</td>
-                        <td>{r.flags.join(' / ')}</td>
+                        <td className={r.flags.length > 0 ? 'flag-warn' : ''}>
+                          {r.flags.join(' / ')}
+                        </td>
                         <td>
                           <details><summary>詳細</summary>
                             <div>対象: {cellDetail(r.target)}</div>
@@ -359,27 +527,35 @@ export default function RegionCompare({ datasets }: { datasets: IngestDataset[] 
 
           <h3>周遊（対象地域を訪れた人は、ほかにどこへ行ったか）</h3>
           {([
-            ['あわせて訪れた訪問地', result.itinerary.co_visited_places],
-            ['あわせて訪れた都道府県', result.itinerary.co_visited_prefectures],
-            ['地域の中の訪問地', result.itinerary.internal_places],
-            ['対象地域の前に訪れた場所', result.itinerary.before_places],
-            ['対象地域の後に訪れた場所', result.itinerary.after_places],
+            ['あわせて訪れた訪問地', result.itinerary?.co_visited_places],
+            ['あわせて訪れた都道府県', result.itinerary?.co_visited_prefectures],
+            ['地域の中の訪問地', result.itinerary?.internal_places],
+            ['対象地域の前に訪れた場所', result.itinerary?.previous_places],
+            ['対象地域の後に訪れた場所', result.itinerary?.next_places],
+            ['入国港', result.itinerary?.ports?.entry_port],
+            ['出国港', result.itinerary?.ports?.exit_port],
           ] as Array<[string, any[] | undefined]>).map(([title, entries]) => (
             entries && entries.length > 0 && (
               <div key={title}>
                 <h4>{title}</h4>
                 <div className="table-wrap">
-                  <table>
-                    <thead><tr><th>場所</th><th>回答者数</th>
+                  <table className="table-compact">
+                    <thead><tr><th>場所・港</th><th>回答者数</th>
                       <th>対象地域訪問者に占める割合</th><th>注意</th></tr></thead>
                     <tbody>
                       {entries.slice(0, 10).map((e: any) => (
                         <tr key={e.key ?? e.label}>
                           <td>{e.label}</td>
-                          <td>{e.n.toLocaleString('ja-JP')}人</td>
-                          <td>{e.share_of_target != null
-                            ? `${(e.share_of_target * 100).toFixed(1)}%` : '-'}</td>
-                          <td>{e.small_n ? '回答者が少ない' : ''}</td>
+                          <td>{e.n != null ? `${e.n.toLocaleString('ja-JP')}人` : '-'}</td>
+                          <td>{e.suppressed
+                            ? '表示抑制'
+                            : (e.share_of_target != null
+                              ? `${(e.share_of_target * 100).toFixed(1)}%` : '-')}</td>
+                          <td className={e.suppressed || e.small_n ? 'flag-warn' : ''}>
+                            {e.suppressed
+                              ? '表示抑制（標本不足）'
+                              : (e.small_n ? '回答者が少ない' : '')}
+                          </td>
                         </tr>))}
                     </tbody>
                   </table>
@@ -387,7 +563,7 @@ export default function RegionCompare({ datasets }: { datasets: IngestDataset[] 
               </div>
             )
           ))}
-          <p className="meta-note">{result.itinerary.note}</p>
+          <p className="meta-note">{result.itinerary?.note}</p>
         </>
       )}
     </section>

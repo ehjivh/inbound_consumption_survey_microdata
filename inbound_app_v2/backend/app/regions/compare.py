@@ -7,13 +7,14 @@ from __future__ import annotations
 
 import polars as pl
 
-from ..aggregate.core import AggregateSettings
+from ..aggregate.core import AggregateSettings, not_calculable
 from ..aggregate.indicators import (PREFECTURE_NAMES, DatasetContext,
                                     compute_indicators)
 from ..aggregate.service import _needed_columns
 from ..ingest.registry import SOURCE_CREDIT, DatasetRegistry
-from .definitions import RegionError, definition_prefectures
-from .membership import (METHOD_NOTES, PREF_COLUMNS, code_columns,
+from .definitions import (RegionError, definition_prefectures,
+                          is_single_prefecture_definition)
+from .membership import (METHOD_NOTES, code_columns,
                          region_columns, region_mask, visited_prefecture_mask,
                          _code_series)
 
@@ -117,10 +118,18 @@ def _flatten(indicators: dict) -> list[dict]:
         if _is_cell(v):
             add(key, INDICATOR_LABELS.get(key, key), "indicator", v)
         elif key == "spending_by_category" and isinstance(v, dict):
+            if v.get("calculable") is False:
+                add("spending_by_category", "費目別支出", "spending",
+                    not_calculable(v.get("reason", "算出不能")).to_dict())
+                continue
             for cat_key, entry in v.items():
                 if not isinstance(entry, dict):
                     continue
                 label = entry.get("label", cat_key)
+                if entry.get("calculable") is False:
+                    add(f"spending.{cat_key}", label, "spending",
+                        not_calculable(entry.get("reason", "算出不能")).to_dict())
+                    continue
                 for variant in ("package_allocated", "travel_spending"):
                     sub = entry.get(variant)
                     if isinstance(sub, dict):
@@ -136,6 +145,12 @@ def _flatten(indicators: dict) -> list[dict]:
                         add(f"spending.{cat_key}.{metric}",
                             f"{label}・{METRIC_LABELS[metric]}",
                             "spending", entry[metric])
+        elif isinstance(v, dict) and v.get("calculable") is False:
+            label = (SCALE_LABELS.get(key) or COMPOSITION_LABELS.get(key)
+                     or INDICATOR_LABELS.get(key, key))
+            kind = "composition" if key.startswith("composition_") else "indicator"
+            add(key, label, kind,
+                not_calculable(v.get("reason", "算出不能")).to_dict())
         elif isinstance(v, dict) and v.get("calculable") and "items" in v:
             for item in v["items"]:
                 add(f"{key}.{item['code']}",
@@ -192,17 +207,25 @@ def contrast_rows(target_ind: dict, comparison_ind: dict,
         row = {"key": key, "label": label, "kind": kind, "section": section,
                "target": t, "comparison": c,
                "diff": None, "ratio": None, "share_diff_points": None,
-               "missing_rate_diff": None, "flags": []}
+               "missing_rate_diff": None, "missing_rate_weighted_diff": None,
+               "flags": []}
         if t and c:
             if t["value"] is not None and c["value"] is not None:
                 row["diff"] = t["value"] - c["value"]
                 row["ratio"] = t["value"] / c["value"] if c["value"] else None
                 if t.get("unit") == "割合":
                     row["share_diff_points"] = (t["value"] - c["value"]) * 100
+            missing_diffs = []
             if t.get("missing_rate") is not None and c.get("missing_rate") is not None:
                 row["missing_rate_diff"] = t["missing_rate"] - c["missing_rate"]
-                if abs(row["missing_rate_diff"]) > settings.missing_rate_threshold:
-                    row["flags"].append("両群の欠損率差が大きい（解釈に注意）")
+                missing_diffs.append(abs(row["missing_rate_diff"]))
+            if t.get("missing_rate_weighted") is not None \
+                    and c.get("missing_rate_weighted") is not None:
+                row["missing_rate_weighted_diff"] = (
+                    t["missing_rate_weighted"] - c["missing_rate_weighted"])
+                missing_diffs.append(abs(row["missing_rate_weighted_diff"]))
+            if missing_diffs and max(missing_diffs) > settings.missing_rate_threshold:
+                row["flags"].append("両群の欠損率差が大きい（解釈に注意）")
             for group_label, cell in (("対象", t), ("比較", c)):
                 for f in cell.get("flags") or []:
                     prefixed = f"{group_label}：{f}"
@@ -306,18 +329,24 @@ def itinerary(df: pl.DataFrame, survey: str, definition: dict,
     tdf = df.filter(target_mask)
     weights = _weight_values(tdf, survey, settings)
     code_cols = code_columns(survey, tdf.columns)
-    pref_cols = [c for c in PREF_COLUMNS.get(survey, []) if c in tdf.columns]
+    # _code 列と _pref 列は位置インデックスでなく列名で対応付ける
+    pref_col_for = {
+        c: c.replace("_code", "_pref")
+        for c in code_cols
+        if c.replace("_code", "_pref") in tdf.columns
+    }
     code_series = {c: _code_series(tdf, c).to_list() for c in code_cols}
-    pref_series = {c: tdf[c].cast(pl.Float64, strict=False).to_list()
-                   for c in pref_cols}
+    pref_series = {pcol: tdf[pcol].cast(pl.Float64, strict=False).to_list()
+                   for pcol in set(pref_col_for.values())}
     sequences: list[list[tuple[str | None, int | None]]] = []
     for i in range(tdf.height):
         seq = []
-        for j, c in enumerate(code_cols):
+        for c in code_cols:
             code = _clean_code(code_series[c][i])
             pref = None
-            if j < len(pref_cols):
-                pv = pref_series[pref_cols[j]][i]
+            pcol = pref_col_for.get(c)
+            if pcol is not None:
+                pv = pref_series[pcol][i]
                 # -98/-99等の欠損・範囲外の都道府県番号は除く
                 pref = int(pv) if pv is not None and 1 <= pv <= 47 else None
             if code or pref:
@@ -344,6 +373,7 @@ def itinerary(df: pl.DataFrame, survey: str, definition: dict,
 
     for i, seq in enumerate(sequences):
         seen_codes, seen_prefs = set(), set()
+        seen_prev, seen_next = set(), set()
         for pos, (code, pref) in enumerate(seq):
             if code and is_target(code, pref) and code not in seen_codes:
                 add(internal, code, place_name.get(code, code), i)
@@ -358,20 +388,36 @@ def itinerary(df: pl.DataFrame, survey: str, definition: dict,
                 seen_prefs.add(pref)
             if is_target(code, pref):
                 if pos > 0:
-                    pc = seq[pos - 1][0]
-                    if pc:
+                    pc, pp = seq[pos - 1]
+                    if pc and not is_target(pc, pp) and pc not in seen_prev:
                         add(prev_places, pc, place_name.get(pc, pc), i)
+                        seen_prev.add(pc)
                 if pos + 1 < len(seq):
-                    nc = seq[pos + 1][0]
-                    if nc:
+                    nc, np = seq[pos + 1]
+                    if nc and not is_target(nc, np) and nc not in seen_next:
                         add(next_places, nc, place_name.get(nc, nc), i)
+                        seen_next.add(nc)
 
     def ranking(store: dict) -> list[dict]:
         out = sorted(store.values(), key=lambda e: -e["weighted"])[:top_n]
+        result = []
         for e in out:
-            e["share_of_target"] = e["weighted"] / total_w if total_w else None
-            e["small_n"] = e["n"] < settings.small_n_threshold
-        return out
+            small_n = e["n"] < settings.small_n_threshold
+            suppressed = small_n and settings.small_n_mode == "suppress"
+            result.append({
+                "key": e["key"],
+                "label": e["label"],
+                "n": e["n"],
+                "weighted": None if suppressed else e["weighted"],
+                "share_of_target": (
+                    None if suppressed
+                    else (e["weighted"] / total_w if total_w else None)),
+                "small_n": small_n,
+                "suppressed": suppressed,
+                "flags": (["表示抑制（標本不足）"] if suppressed
+                          else (["小標本警告"] if small_n else [])),
+            })
+        return result
 
     ports = {}
     for key, col in [("exit_port", "FS1"), ("entry_port", "A2_2")]:
@@ -394,8 +440,8 @@ def itinerary(df: pl.DataFrame, survey: str, definition: dict,
         "next_places": ranking(next_places),
         "internal_places": ranking(internal),
         "ports": ports,
-        "note": "併訪・前後は訪問地コード列の出現順による。同一回答者の重複出現は1回に数える"
-                "（前後訪問地は出現位置ごとに数える）。地域内訳・併訪先では"
+        "note": "併訪・前後は訪問地コード列の出現順による。同一回答者の重複出現は前後訪問地も含め"
+                "1回に数え、対象地域内の連続移動は前後訪問地に含めない。地域内訳・併訪先では"
                 "除外コードを数えず、欠損コード（-98/-99）はどこにも数えない。",
     }
 
@@ -415,6 +461,9 @@ def compare_region(registry: DatasetRegistry, dataset_ids: list[str],
     if not dataset_ids:
         raise RegionError("dataset_ids が空")
 
+    # 単一都道府県そのものの定義のみ都道府県別指標（B1第2相支出・都道府県訪問率）を算出する
+    pref_no = (target["prefecture_nos"][0]
+               if is_single_prefecture_definition(target) else None)
     frames, ctx, survey, places = [], None, None, []
     meta = []
     imputation_notes = []
@@ -438,10 +487,8 @@ def compare_region(registry: DatasetRegistry, dataset_ids: list[str],
         places = schema.get("places") or places
         lf = registry.scan_dataset(dataset_id)
         all_columns = lf.collect_schema().names()
-        target_prefs = definition_prefectures(target)
-        pref_no = target_prefs[0] if len(target_prefs) == 1 else None
         needed = set(_needed_columns(
-            ctx, all_columns, pref_no, "prefecture" if ds_survey == "B1" else "none",
+            ctx, all_columns, pref_no, "none",
             {ctx.resolve_alias(k) or k: v for k, v in filters.items()}))
         needed |= set(region_columns(ds_survey, target))
         if other_region:
@@ -475,12 +522,17 @@ def compare_region(registry: DatasetRegistry, dataset_ids: list[str],
         if not prefs:
             raise RegionError(
                 "同じ都道府県内の他地域比較には、対象地域の所属都道府県が必要である")
+        explicit_prefs = set(target.get("prefecture_nos") or [])
+        if set(prefs).issubset(explicit_prefs) \
+                and not (target.get("must_match_airport_codes") or []) \
+                and not (target.get("exclude_if_place_codes") or []):
+            raise RegionError(
+                "対象地域が都道府県全体を含むため、「同じ都道府県内の他地域」は比較対象が0人になる。"
+                "市区町村・スポット定義で選択するか、別の比較対象を選んでください")
         comparison_mask = visited_prefecture_mask(df, survey, prefs) & ~target_mask
         comparison_label = "同じ都道府県内の他地域"
     overlap_n = int((target_mask & comparison_mask).sum())
 
-    target_prefs = definition_prefectures(target)
-    pref_no = target_prefs[0] if len(target_prefs) == 1 else None
     target_ind = compute_indicators(ctx, df.filter(target_mask), settings, pref_no)
     comparison_ind = compute_indicators(
         ctx, df.filter(comparison_mask), settings, pref_no)
@@ -488,8 +540,8 @@ def compare_region(registry: DatasetRegistry, dataset_ids: list[str],
 
     notes = [METHOD_NOTES.get(survey, "")] + imputation_notes
     if survey == "B1" and pref_no is None:
-        notes.append("B1の支出指標は都道府県単位（第2相）のため、単一都道府県でない"
-                     "対象地域では算出不能として表示する")
+        notes.append("B1の支出指標は都道府県単位（第2相）のため、単一都道府県そのものでない"
+                     "対象地域（市区町村・スポット定義や複数県定義等）では算出不能として表示する")
     if survey == "B1" and pref_no is not None:
         notes.append("B1の支出は対象都道府県での支出であり、比較群（当該県の非訪問者等）は"
                      "当該県支出を持たないため対比は算出不能になる場合がある")
