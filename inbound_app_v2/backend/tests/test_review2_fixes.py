@@ -443,3 +443,25 @@ def test_legacy_export_csv_includes_source_credit(tmp_path):
     _, csv_text = store.export_csv(
         ExportRequest(report="timeseries", filters=GlobalFilters(), params={}))
     assert csv_text.startswith(f"# {SOURCE_CREDIT}")
+
+
+def test_itinerary_overseas_port_place_does_not_crash():
+    # 訪問地リストの海外港（都道府県番号50）・その他空港（99）を
+    # 併訪都道府県として数えず、例外も出さない（B1実データ検証の不具合）
+    df = pl.DataFrame({
+        "C1_入国_code": ["5090001"], "C1_1_code": ["2710028"],
+        "C1_出国_code": ["9999999"],
+        "C1_入国_pref": [50.0], "C1_1_pref": [27.0], "C1_出国_pref": [99.0],
+        "FS1": ["1"], "A2_2": ["1"], "WEIGHT_PH1_CALIB": [2.0],
+    })
+    places = [
+        {"place_code": "5090001", "place_name": "釜山港", "prefecture_no": 50},
+        {"place_code": "2710028", "place_name": "大阪市", "prefecture_no": 27},
+        {"place_code": "9999999", "place_name": "その他海港", "prefecture_no": 99},
+    ]
+    definition = {"name": "大阪府", "prefecture_nos": [27], "places": [],
+                  "exclude_place_codes": []}
+    result = itinerary(df, "B1", definition, pl.Series([True]), places,
+                       AggregateSettings())
+    assert result["co_visited_prefectures"] == []
+    assert {e["key"] for e in result["internal_places"]} == {"2710028"}

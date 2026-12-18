@@ -173,7 +173,8 @@ def test_indicators_b1_prefecture_ratio_coefficient():
     assert acc["mean_all"]["weight_columns"] == ["WEIGHT_PH2_27", "WEIGHT_PH2_RATIO_a"]
     transport = out["spending_by_category"]["transport_inter"]
     assert transport["mean_all"]["value"] == pytest.approx(5000.0)
-    assert any("要確認" in f for f in transport["mean_all"]["flags"])
+    # 都道府県間交通費は公表でも都道府県別配分なし（B1実データ検証で確定）
+    assert any("全国別掲" in f for f in transport["mean_all"]["flags"])
     assert out["satisfaction"]["calculable"] is False
 
 

@@ -315,8 +315,13 @@ def itinerary(df: pl.DataFrame, survey: str, definition: dict,
     """
     place_name = {str(p["place_code"]): p.get("place_name")
                   for p in places if p.get("place_code")}
+    # 訪問地リストには海外港（都道府県番号50）・その他空港等（99）が含まれる。
+    # 都道府県として扱えるのは1〜47のみであり、範囲外は併訪都道府県へ数えない
+    # （B1実データ検証でIndexErrorとして顕在化した）。
     place_pref = {str(p["place_code"]): p.get("prefecture_no")
-                  for p in places if p.get("place_code")}
+                  for p in places if p.get("place_code")
+                  and isinstance(p.get("prefecture_no"), int)
+                  and 1 <= p["prefecture_no"] <= 47}
     exclude_codes = {str(c) for c in definition.get("exclude_place_codes") or []}
     target_codes = {str(p["code"]) for p in definition.get("places") or []} \
         - exclude_codes

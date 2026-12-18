@@ -3,7 +3,9 @@
 A1/B1それぞれで算出可能な範囲を実装し、算出不能なものは理由つきで明示する。
 ウェイトは Phase 1 のスキーマ解決（schema.json の weight_resolution）に従う。
 B1都道府県別支出は第2相ウェイト×費目別比推定係数（手引きの例式）。
-交通費の比推定係数は名称不整合のため係数なし＋要確認フラグで算出する。
+交通費の比推定係数（変数名は域内交通、ラベルは都道府県間交通費と不整合）は、
+B1実データ検証（V-02）で都道府県内交通費への適用が公表値と一致したため域内へ適用する。
+都道府県間交通費は公表でも都道府県別に配分されず、係数なしの参考値として別掲する。
 """
 from __future__ import annotations
 
@@ -54,12 +56,12 @@ B1_CATEGORIES = [
     ("accommodation", "宿泊費", "C4a_pref_{no}", "WEIGHT_PH2_RATIO_a"),
     ("food", "飲食費", "C4b_pref_{no}", "WEIGHT_PH2_RATIO_b"),
     ("transport_inter", "都道府県間交通費", "C4域間交通_pref_{no}", None),
-    ("transport_intra", "都道府県内交通費", "C4域内交通_pref_{no}", None),
+    ("transport_intra", "都道府県内交通費", "C4域内交通_pref_{no}", "WEIGHT_PH2_RATIO_域内交通"),
     ("entertainment", "娯楽等サービス費", "C4i_pref_{no}", "WEIGHT_PH2_RATIO_i"),
     ("shopping", "買物代", "C4j_pref_{no}", "WEIGHT_PH2_RATIO_j"),
     ("other", "その他", "C4k_pref_{no}", "WEIGHT_PH2_RATIO_k"),
 ]
-TRANSPORT_RATIO_FLAG = "要確認: 交通費の比推定係数は名称不整合のため係数なしで算出"
+TRANSPORT_RATIO_FLAG = "参考: 都道府県間交通費は公表でも都道府県別に配分されず全国別掲のみ（係数なし）"
 
 
 class DatasetContext:
@@ -357,6 +359,30 @@ def _indicators_b1(ctx, df, settings, prefecture_no, group_df=None) -> dict:
             entry["reason"] = f"{col}列がない"
         categories[key] = entry
     out["spending_by_category"] = categories
+    # 公表の都道府県別1人1回当たり旅行消費単価（集計表・表3-3）は、比推定係数を
+    # 乗じた費目（宿泊・飲食・都道府県内交通・娯楽・買物・その他）の合計であり、
+    # 都道府県間交通費と団体・パック参加費を含まない（B1実データ検証V-02で
+    # 両期・全47都道府県が0.5円以内で一致）。C4総額_pref_{no} の単純平均は
+    # 比推定前のため公表値と数千円ずれる。費目がそろう場合は合計へ置き換える。
+    ratio_keys = ["accommodation", "food", "transport_intra",
+                  "entertainment", "shopping", "other"]
+    means = [categories[k].get("mean_all", {}).get("value") for k in ratio_keys]
+    if all(v is not None for v in means) and "spending_total_per_person" in out:
+        total_value = sum(means)
+        cell = out["spending_total_per_person"]
+        cell["value"] = total_value
+        cell["denominator"] = ("当該都道府県の第2相回答者（費目別比推定後の合計。"
+                               "都道府県間交通費・団体パック参加費を含まない公表定義）")
+        cell["note"] = (f"{PREFECTURE_NAMES[no - 1]}での1人1回当たり旅行消費単価"
+                        "（公表・表3-3の定義）")
+        nights = out.get("avg_nights_prefecture", {}).get("value")
+        if nights and "spending_per_night" in out:
+            out["spending_per_night"]["value"] = total_value / nights
+        if "滞在日数" in ph2_df.columns and "spending_per_day" in out:
+            stay = weighted_mean(ph2_df, "滞在日数", ctx.spec("滞在日数"),
+                                 [ph2], settings).value
+            if stay:
+                out["spending_per_day"]["value"] = total_value / stay
     return out
 
 
