@@ -2,9 +2,11 @@ import { useEffect, useMemo, useState, type ChangeEvent } from 'react'
 import AggregateCheck from './components/AggregateCheck'
 import DataManagement, { type IngestDataset } from './components/DataManagement'
 import ErrorBoundary from './components/ErrorBoundary'
-import { SOURCE_CREDIT, datasetLabel } from './format'
+import HelpGuide from './components/HelpGuide'
+import { DEFAULT_APP_SETTINGS, SOURCE_CREDIT, datasetLabel } from './format'
 import PeopleAnalysis from './components/PeopleAnalysis'
 import RegionCompare from './components/RegionCompare'
+import SettingsView from './components/SettingsView'
 import TimeSeriesView from './components/TimeSeriesView'
 import ReactECharts from 'echarts-for-react'
 import {
@@ -15,6 +17,7 @@ import {
   fetchFilterOptions,
   fetchFlow,
   fetchSatisfaction,
+  fetchSettings,
   fetchSpending,
   fetchStatus,
   fetchTimeSeries,
@@ -22,6 +25,7 @@ import {
   uploadData
 } from './api'
 import type {
+  AggregateSettingsInput,
   AttributesResponse,
   DrilldownResponse,
   FilterOptionsResponse,
@@ -171,7 +175,10 @@ function App() {
   const [metadataPrefectures, setMetadataPrefectures] = useState<File | null>(null)
 
   const [busy, setBusy] = useState(false)
-  const [tab, setTab] = useState<'data' | 'region' | 'people' | 'timeseries' | 'indicators' | 'legacy'>('data')
+  const [tab, setTab] = useState<
+    'data' | 'region' | 'people' | 'timeseries' | 'indicators' | 'settings' | 'help' | 'legacy'
+  >('data')
+  const [appSettings, setAppSettings] = useState<AggregateSettingsInput>(DEFAULT_APP_SETTINGS)
   const [legacyInitialized, setLegacyInitialized] = useState(false)
   const [ingestDatasets, setIngestDatasets] = useState<IngestDataset[]>([])
   const [ingestError, setIngestError] = useState('')
@@ -184,7 +191,18 @@ function App() {
       setIngestError('バックエンドに接続できません。バックエンドサーバーが起動しているか確認してください。')
     }
   }
-  useEffect(() => { void refreshIngest() }, [])
+  const refreshSettings = async () => {
+    try {
+      const res = await fetchSettings()
+      if (res?.settings) setAppSettings(res.settings)
+    } catch {
+      // バックエンド未接続時は既定値のまま保持する
+    }
+  }
+  useEffect(() => {
+    void refreshIngest()
+    void refreshSettings()
+  }, [])
   const [message, setMessage] = useState<{ type: 'ok' | 'error'; text: string } | null>(null)
 
   const refreshStatus = async () => {
@@ -347,6 +365,11 @@ function App() {
 
   const flowOption = useMemo(() => {
     return {
+      title: {
+        subtext: `${SOURCE_CREDIT}（非加重・参考）`,
+        left: 'left',
+        subtextStyle: { fontSize: 10, color: '#4a5b54' }
+      },
       tooltip: {
         trigger: 'item',
         formatter: (params: { dataType?: string; data?: { source?: string; target?: string; value?: number; name?: string } }) => {
@@ -362,6 +385,7 @@ function App() {
       series: [
         {
           type: 'sankey',
+          top: 36,
           layout: 'none',
           emphasis: { focus: 'adjacency' },
           lineStyle: { color: 'gradient', curveness: 0.5 },
@@ -382,9 +406,14 @@ function App() {
   const spendingOption = useMemo(() => {
     const labels = spending.items.map((x) => x.group)
     return {
+      title: {
+        subtext: `${SOURCE_CREDIT}（非加重・参考）`,
+        left: 'left',
+        subtextStyle: { fontSize: 10, color: '#4a5b54' }
+      },
       tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
       legend: { bottom: 0 },
-      grid: { left: 10, right: 10, top: 20, bottom: 70, containLabel: true },
+      grid: { left: 10, right: 10, top: 40, bottom: 70, containLabel: true },
       xAxis: { type: 'category', data: labels, axisLabel: { rotate: 30 } },
       yAxis: { type: 'value' },
       series: [
@@ -426,12 +455,18 @@ function App() {
 
   const attributesGenderOption = useMemo(() => {
     return {
+      title: {
+        subtext: `${SOURCE_CREDIT}（非加重・参考）`,
+        left: 'left',
+        subtextStyle: { fontSize: 10, color: '#4a5b54' }
+      },
       tooltip: { trigger: 'item' },
       legend: { bottom: 0 },
       series: [
         {
           type: 'pie',
-          radius: ['35%', '65%'],
+          center: ['50%', '54%'],
+          radius: ['32%', '60%'],
           data: attributes.gender.map((x) => ({ name: x.gender ?? '不明', value: x.count }))
         }
       ]
@@ -440,8 +475,13 @@ function App() {
 
   const attributesSexAgeOption = useMemo(() => {
     return {
+      title: {
+        subtext: `${SOURCE_CREDIT}（非加重・参考）`,
+        left: 'left',
+        subtextStyle: { fontSize: 10, color: '#4a5b54' }
+      },
       tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
-      grid: { left: 10, right: 10, top: 20, bottom: 70, containLabel: true },
+      grid: { left: 10, right: 10, top: 38, bottom: 70, containLabel: true },
       xAxis: {
         type: 'category',
         data: attributes.sex_age.map((x) => x.sex_age ?? '不明'),
@@ -464,8 +504,13 @@ function App() {
     const indicators = reasons.map((r) => ({ name: r.reason, max: commonMax }))
 
     return {
+      title: {
+        subtext: `${SOURCE_CREDIT}（非加重・参考）`,
+        left: 'left',
+        subtextStyle: { fontSize: 10, color: '#4a5b54' }
+      },
       legend: { bottom: 0 },
-      radar: { indicator: indicators },
+      radar: { indicator: indicators, center: ['50%', '55%'], radius: '56%' },
       series: [
         {
           type: 'radar',
@@ -484,9 +529,14 @@ function App() {
   const timeseriesOption = useMemo(() => {
     const labels = timeseries.items.map((x) => x.period)
     return {
+      title: {
+        subtext: `${SOURCE_CREDIT}（非加重・参考）`,
+        left: 'left',
+        subtextStyle: { fontSize: 10, color: '#4a5b54' }
+      },
       tooltip: { trigger: 'axis' },
-      legend: { top: 0 },
-      grid: { left: 8, right: 8, top: 44, bottom: 24, containLabel: true },
+      legend: { top: 24 },
+      grid: { left: 8, right: 8, top: 64, bottom: 24, containLabel: true },
       xAxis: { type: 'category', data: labels },
       yAxis: [
         { type: 'value', name: '訪問者数', alignTicks: false },
@@ -546,6 +596,8 @@ function App() {
             ['people', '3. 人ベース'],
             ['timeseries', '4. 時系列'],
             ['indicators', '5. 基本指標'],
+            ['settings', '6. 設定'],
+            ['help', '7. 使い方'],
             ['legacy', '旧画面（参考）'],
           ] as const)
             .map(([key, label]) => (
@@ -559,20 +611,65 @@ function App() {
         <section className="panel" role="alert">
           <div className="message error">{ingestError}</div>
           <div className="action-row">
-            <button className="btn-secondary" onClick={() => void refreshIngest()}>再接続を試す</button>
+            <button className="btn-secondary" onClick={() => {
+              void refreshIngest()
+              void refreshSettings()
+            }}>再接続を試す</button>
           </div>
         </section>
       )}
 
       <ErrorBoundary key={tab}>
       {tab === 'data' && (
-        <DataManagement datasets={ingestDatasets} onChanged={refreshIngest}
-          onGoCompare={() => setTab('region')} />
+        <DataManagement
+          datasets={ingestDatasets}
+          settings={appSettings}
+          onOpenSettings={() => setTab('settings')}
+          onChanged={refreshIngest}
+          onGoCompare={() => setTab('region')}
+        />
       )}
-      {tab === 'region' && <RegionCompare datasets={ingestDatasets} />}
-      {tab === 'people' && <PeopleAnalysis datasets={ingestDatasets} />}
-      {tab === 'timeseries' && <TimeSeriesView datasets={ingestDatasets} />}
-      {tab === 'indicators' && <AggregateCheck datasets={ingestDatasets} />}
+      {tab === 'region' && (
+        <RegionCompare
+          datasets={ingestDatasets}
+          settings={appSettings}
+          onOpenSettings={() => setTab('settings')}
+        />
+      )}
+      {tab === 'people' && (
+        <PeopleAnalysis
+          datasets={ingestDatasets}
+          settings={appSettings}
+          onOpenSettings={() => setTab('settings')}
+        />
+      )}
+      {tab === 'timeseries' && (
+        <TimeSeriesView
+          datasets={ingestDatasets}
+          settings={appSettings}
+          onOpenSettings={() => setTab('settings')}
+        />
+      )}
+      {tab === 'indicators' && (
+        <AggregateCheck
+          datasets={ingestDatasets}
+          settings={appSettings}
+          onOpenSettings={() => setTab('settings')}
+        />
+      )}
+      {tab === 'settings' && (
+        <SettingsView
+          settings={appSettings}
+          onSaved={(next) => setAppSettings(next)}
+        />
+      )}
+      {tab === 'help' && (
+        <HelpGuide
+          onGoData={() => setTab('data')}
+          onGoCompare={() => setTab('region')}
+          onGoSettings={() => setTab('settings')}
+        />
+      )}
       {tab === 'legacy' && (<>
 
       <section className="panel" role="note">
@@ -869,31 +966,56 @@ function App() {
 
       <section className="panel">
         <div className="chart-head">
-          <h2 className="panel-title">5. 個票ドリルダウン</h2>
-          <button className="btn-ghost" onClick={() => handleDownload('drilldown', { limit: 2000 }, 'drilldown.csv')}>
-            CSV ダウンロード
+          <h2 className="panel-title">5. 個票ドリルダウン（集計の裏付け確認用・上限100件）</h2>
+          <button
+            className="btn-ghost"
+            onClick={() => handleDownload('drilldown', { limit: 100 }, 'drilldown.csv')}
+            disabled={Boolean(drilldown.suppressed)}
+          >
+            CSV ダウンロード（上限100件）
           </button>
         </div>
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                {tableColumns.map((col) => (
-                  <th key={col}>{col}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {drilldown.rows.slice(0, 80).map((row, rowIndex) => (
-                <tr key={rowIndex}>
-                  {tableColumns.map((col) => (
-                    <td key={col}>{String(row[col] ?? '')}</td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
+        <div className="notice-box" style={{ marginBottom: 10 }}>
+          <div>
+            <strong>利用上の制限:</strong> 個票ドリルダウンは<strong>集計の裏付け確認用であり、個人の特定には使わないこと</strong>。
+            表示・CSV出力ともに<strong>上限100件</strong>とし、識別子（record_id・source_file等）は表示しません。
+          </div>
+          <div className="meta-note">
+            自由記述（F1・F2・F3の生テキスト列）は列挙しません。自由記述項目は集計での提示（F1_c・F2_cの構成比等）を主とします。
+            該当件数が設定の小標本閾値（現在 {appSettings.small_n_threshold}件）未満の場合は、標本不足のため個票を表示しません。
+          </div>
         </div>
+        {drilldown.suppressed ? (
+          <div className="notice-box notice-warn" role="note">
+            <strong>標本不足のため表示しない:</strong>{' '}
+            {drilldown.message || `該当件数（${formatNumber(drilldown.records)}件）が小標本閾値未満のため個票を表示しません。`}
+            （該当件数: {formatNumber(drilldown.records)}件）
+          </div>
+        ) : (
+          <>
+            {drilldown.message && <p className="meta-note">{drilldown.message}</p>}
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    {tableColumns.map((col) => (
+                      <th key={col}>{col}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {drilldown.rows.slice(0, 100).map((row, rowIndex) => (
+                    <tr key={rowIndex}>
+                      {tableColumns.map((col) => (
+                        <td key={col}>{String(row[col] ?? '')}</td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
       </section>
       </>)}
       </ErrorBoundary>

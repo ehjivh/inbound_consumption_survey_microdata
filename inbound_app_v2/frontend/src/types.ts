@@ -99,14 +99,38 @@ export type DrilldownRow = Record<string, unknown>
 export type DrilldownResponse = {
   records: number
   rows: DrilldownRow[]
+  suppressed?: boolean
+  small_n_threshold?: number
+  limit?: number
+  message?: string
+  notice?: string
+  source_credit?: string
 }
 
-// --- Phase 4 人ベース・時系列 ---
+// --- Phase 4/5 共通設定・人ベース・時系列 ---
 export type AggregateSettingsInput = {
   weighted: boolean
   small_n_threshold: number
   small_n_mode: 'warn' | 'suppress'
   missing_rate_threshold: number
+}
+
+export type SettingsResponse = {
+  settings: AggregateSettingsInput
+  defaults: AggregateSettingsInput
+  source_credit: string
+}
+
+export type ExportCellsRequest = {
+  title: string
+  filename: string
+  mode?: 'single' | 'compare'
+  extra_columns?: string[]
+  metadata?: Record<string, unknown>
+  target_label?: string
+  comparison_label?: string
+  rows: Array<Record<string, unknown>>
+  settings?: AggregateSettingsInput
 }
 
 export type SegmentChoice = {

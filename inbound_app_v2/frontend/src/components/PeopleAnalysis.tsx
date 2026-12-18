@@ -1,22 +1,16 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
-  comparePeople, fetchPeopleAxes, fetchPeopleProfile, fetchRegions,
+  comparePeople, exportCellsCsv, fetchPeopleAxes, fetchPeopleProfile, fetchRegions,
 } from '../api'
 import {
   SOURCE_CREDIT, datasetLabel, formatCell, formatCellDetail, formatDiff,
-  formatValue, type CellLike,
+  formatValue, triggerBlobDownload, type CellLike,
 } from '../format'
 import type { AggregateSettingsInput, SegmentAxis } from '../types'
 import type { IngestDataset } from './DataManagement'
+import SettingsBar from './SettingsBar'
 
 type SegmentMap = Record<string, string[]>
-
-const DEFAULT_SETTINGS: AggregateSettingsInput = {
-  weighted: true,
-  small_n_threshold: 30,
-  small_n_mode: 'warn',
-  missing_rate_threshold: 0.10,
-}
 
 const KPI_DEFS: Array<[string, string]> = [
   ['visitors', '訪問者数（推計母数）'],
@@ -339,7 +333,15 @@ function ContrastTable({
 }
 
 /** 人ベース分析画面: 属性セグメントの消費・品目内訳・訪問先・満足度とセグメント間比較。 */
-export default function PeopleAnalysis({ datasets }: { datasets: IngestDataset[] }) {
+export default function PeopleAnalysis({
+  datasets,
+  settings,
+  onOpenSettings,
+}: {
+  datasets: IngestDataset[]
+  settings: AggregateSettingsInput
+  onOpenSettings: () => void
+}) {
   const [datasetId, setDatasetId] = useState('')
   const [axes, setAxes] = useState<SegmentAxis[]>([])
   const [survey, setSurvey] = useState('A1')
@@ -348,7 +350,6 @@ export default function PeopleAnalysis({ datasets }: { datasets: IngestDataset[]
   const [segmentA, setSegmentA] = useState<SegmentMap>({})
   const [compareMode, setCompareMode] = useState(false)
   const [segmentB, setSegmentB] = useState<SegmentMap>({})
-  const [settings, setSettings] = useState<AggregateSettingsInput>(DEFAULT_SETTINGS)
 
   const [profileResult, setProfileResult] = useState<any>(null)
   const [compareResult, setCompareResult] = useState<any>(null)
@@ -433,6 +434,181 @@ export default function PeopleAnalysis({ datasets }: { datasets: IngestDataset[]
     return rows.filter((r) => r.key.endsWith(`.${compareMetricFilter}`))
   }
 
+  const onExportProfileCsv = async () => {
+    if (!profileResult) return
+    setError('')
+    const segLabel = profileResult.segment?.label ?? '全体'
+    const fileName = `people_profile_${datasetId}.csv`
+    const rows: Array<Record<string, unknown>> = []
+
+    // 基本指標
+    for (const [key, label] of KPI_DEFS) {
+      const cell = profileResult.indicators?.[key]
+      if (cell) rows.push({ section: '基本指標', label, cell })
+    }
+    // 費目別支出
+    const spendByCat = profileResult.indicators?.spending_by_category
+    if (spendByCat && spendByCat.calculable !== false) {
+      for (const [catKey, entry] of Object.entries<any>(spendByCat)) {
+        if (!entry || typeof entry !== 'object') continue
+        const block = entry.package_allocated ?? entry
+        const catLabel = entry.label ?? catKey
+        if (entry.calculable === false) {
+          rows.push({
+            section: '費目別支出',
+            label: catLabel,
+            cell: { value: null, unit: '', flags: ['算出不能'], note: entry.reason ?? '' },
+          })
+          continue
+        }
+        for (const [mk, ml] of [
+          ['purchase_rate', '購入率'],
+          ['purchaser_unit_price', '購入者単価'],
+          ['mean_all', '全員平均'],
+        ] as const) {
+          if (block[mk]) rows.push({ section: '費目別支出', label: `${catLabel}・${ml}`, cell: block[mk] })
+        }
+      }
+    }
+    // 買物代16品目・娯楽12品目
+    for (const [secTitle, block] of [
+      ['買物代16品目', profileResult.shopping_items],
+      ['娯楽等サービス費12品目', profileResult.entertainment_items],
+    ] as Array<[string, any]>) {
+      if (block?.calculable) {
+        for (const item of block.items ?? []) {
+          if (!item.calculable) continue
+          for (const [mk, ml] of [
+            ['purchase_rate', '購入率'],
+            ['purchaser_unit_price', '購入者単価'],
+            ['mean_all', '全員平均'],
+          ] as const) {
+            if (item[mk]) rows.push({ section: secTitle, label: `${item.label}・${ml}`, cell: item[mk] })
+          }
+        }
+      }
+    }
+    // 訪問先ランキング
+    if (profileResult.destination_ranking?.calculable) {
+      for (const d of profileResult.destination_ranking.items ?? []) {
+        if (d.visit_rate) {
+          rows.push({
+            section: '訪問先ランキング（訪問率）',
+            label: `${d.prefecture}（順位:${d.rank ?? '-'}）`,
+            cell: d.visit_rate,
+          })
+        }
+        if (d.visitors) {
+          rows.push({
+            section: '訪問先ランキング（訪問者数）',
+            label: `${d.prefecture}（順位:${d.rank ?? '-'}）`,
+            cell: d.visitors,
+          })
+        }
+      }
+    }
+    // 満足度・再訪意向
+    for (const [secTitle, block] of [
+      ['訪日満足度（H1）', profileResult.satisfaction],
+      ['再訪意向（H2）', profileResult.revisit_intention],
+    ] as Array<[string, any]>) {
+      if (block?.calculable) {
+        if (block.top2_rate) rows.push({ section: secTitle, label: '上位2区分計', cell: block.top2_rate })
+        if (block.mean_score) rows.push({ section: secTitle, label: '平均スコア', cell: block.mean_score })
+        for (const it of block.distribution ?? []) {
+          rows.push({ section: secTitle, label: it.label, cell: it.cell })
+        }
+      }
+    }
+    // 属性構成
+    for (const [secTitle, comp] of [
+      ['来訪目的構成', profileResult.indicators?.composition_purpose],
+      ['同行者構成', profileResult.indicators?.composition_companion],
+      ['手配方法構成', profileResult.indicators?.composition_arrangement],
+      ['訪日回数構成', profileResult.indicators?.composition_visit_count],
+    ] as Array<[string, any]>) {
+      if (comp?.calculable) {
+        for (const it of comp.items ?? []) {
+          rows.push({ section: secTitle, label: it.label, cell: it.cell })
+        }
+      }
+    }
+
+    try {
+      const blob = await exportCellsCsv({
+        title: `人ベース分析プロフィール（${segLabel}／${datasetLabel(datasetId)}）`,
+        filename: fileName,
+        mode: 'single',
+        metadata: {
+          '対象データセット': datasetLabel(datasetId),
+          '対象セグメント': segLabel,
+          '該当回答者数': profileResult.counts?.n_segment,
+          '全体回答者数': profileResult.counts?.n_total,
+        },
+        rows,
+        settings: profileResult.settings ?? settings,
+      })
+      triggerBlobDownload(blob, fileName)
+    } catch (e: any) {
+      setError(e?.response?.data?.detail ?? 'CSVのダウンロードに失敗しました。')
+    }
+  }
+
+  const onExportCompareCsv = async (
+    kind: 'all' | 'contrast' | 'shopping' | 'entertainment' | 'destination',
+  ) => {
+    if (!compareResult) return
+    setError('')
+    const labelA = compareResult.segment_a?.label ?? 'セグメントA'
+    const labelB = compareResult.segment_b?.label ?? 'セグメントB'
+    const rawRows: any[] = []
+    if (kind === 'all' || kind === 'contrast') {
+      rawRows.push(...(compareResult.contrast ?? []))
+    }
+    if (kind === 'all' || kind === 'shopping') {
+      rawRows.push(...(compareResult.shopping_contrast?.rows ?? []))
+    }
+    if (kind === 'all' || kind === 'entertainment') {
+      rawRows.push(...(compareResult.entertainment_contrast?.rows ?? []))
+    }
+    if (kind === 'all' || kind === 'destination') {
+      rawRows.push(...(compareResult.destination_contrast?.rows ?? []))
+    }
+    const fileName = `people_compare_${kind}_${datasetId}.csv`
+    try {
+      const rows = rawRows.map((r) => ({
+        section: r.section ?? '対比',
+        label: r.label,
+        target: r.target,
+        comparison: r.comparison,
+        diff: r.diff,
+        ratio: r.ratio,
+        share_diff_points: r.share_diff_points,
+        missing_rate_diff: r.missing_rate_diff,
+        flags: r.flags ?? [],
+      }))
+      const blob = await exportCellsCsv({
+        title: `人ベース比較（${labelA} vs ${labelB}／${datasetLabel(datasetId)}）`,
+        filename: fileName,
+        mode: 'compare',
+        target_label: labelA,
+        comparison_label: labelB,
+        metadata: {
+          '対象データセット': datasetLabel(datasetId),
+          'セグメントA': labelA,
+          'セグメントB': labelB,
+          'セグメントA回答者数': compareResult.counts?.n_target,
+          'セグメントB回答者数': compareResult.counts?.n_comparison,
+        },
+        rows,
+        settings: compareResult.settings ?? settings,
+      })
+      triggerBlobDownload(blob, fileName)
+    } catch (e: any) {
+      setError(e?.response?.data?.detail ?? '比較CSVのダウンロードに失敗しました。')
+    }
+  }
+
   return (
     <section className="panel">
       <h2 className="panel-title">人ベース分析（属性ごとの消費・買物・訪問先を見る）</h2>
@@ -441,6 +617,7 @@ export default function PeopleAnalysis({ datasets }: { datasets: IngestDataset[]
         支出・買物代16品目・娯楽等サービス費12品目・訪問先・満足度を集計します。
         主経路は全国調査（A1）です。強み・弱みの自動文章化は行わず、有効回答数と無回答率を併記した表で示します。
       </p>
+      <SettingsBar settings={settings} onOpenSettings={onOpenSettings} />
 
       {datasets.length === 0 && (
         <p className="message error">先に「1. データ管理」タブで調査データを取り込んでください。</p>
@@ -504,58 +681,20 @@ export default function PeopleAnalysis({ datasets }: { datasets: IngestDataset[]
         />
       )}
 
-      <details style={{ marginTop: 10 }}>
-        <summary>集計設定（小標本警告・表示抑制・欠損率警告の閾値）</summary>
-        <div className="action-row">
-          <label style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-            <input
-              type="checkbox"
-              checked={settings.weighted}
-              onChange={(e) => setSettings({ ...settings, weighted: e.target.checked })}
-            />
-            <span>ウェイトバック集計（オフで非加重・参考）</span>
-          </label>
-          <label>
-            小標本閾値（既定30）
-            <input
-              type="number"
-              min={1}
-              max={1000}
-              value={settings.small_n_threshold}
-              onChange={(e) => setSettings({ ...settings, small_n_threshold: Number(e.target.value) || 30 })}
-              style={{ width: 90 }}
-            />
-          </label>
-          <label>
-            小標本セルの扱い
-            <select
-              value={settings.small_n_mode}
-              onChange={(e) => setSettings({ ...settings, small_n_mode: e.target.value as 'warn' | 'suppress' })}
-            >
-              <option value="warn">警告付き表示（既定）</option>
-              <option value="suppress">表示抑制（標本不足）</option>
-            </select>
-          </label>
-          <label>
-            欠損率警告閾値（%、既定10）
-            <input
-              type="number"
-              min={1}
-              max={100}
-              value={Math.round(settings.missing_rate_threshold * 100)}
-              onChange={(e) =>
-                setSettings({ ...settings, missing_rate_threshold: (Number(e.target.value) || 10) / 100 })
-              }
-              style={{ width: 90 }}
-            />
-          </label>
-        </div>
-      </details>
-
       <div className="action-row" style={{ alignItems: 'center' }}>
         <button className="btn-primary" onClick={onRun} disabled={!datasetId || busy}>
           {busy ? '集計中…' : compareMode ? 'セグメント間を比較する' : '集計する'}
         </button>
+        {profileResult && (
+          <button type="button" className="btn-ghost" onClick={onExportProfileCsv}>
+            プロフィール結果 CSV ダウンロード（出典・精度情報付き）
+          </button>
+        )}
+        {compareResult && (
+          <button type="button" className="btn-ghost" onClick={() => void onExportCompareCsv('all')}>
+            比較結果一式 CSV ダウンロード（出典・精度情報付き）
+          </button>
+        )}
         {message && <span className="meta-note">{message}</span>}
       </div>
       {error && <div className="message error">{error}</div>}
@@ -871,7 +1010,12 @@ export default function PeopleAnalysis({ datasets }: { datasets: IngestDataset[]
             ))}
           </div>
 
-          <h3>主要指標の対比表</h3>
+          <div className="chart-head" style={{ marginTop: 14 }}>
+            <h3 style={{ margin: 0 }}>主要指標の対比表</h3>
+            <button type="button" className="btn-ghost" onClick={() => void onExportCompareCsv('contrast')}>
+              主要指標対比 CSV
+            </button>
+          </div>
           <p className="meta-note">
             「差」は割合ではポイント（pt）、それ以外は単位付きで表示します。「比」はA÷Bです。
             各行の「詳細」で分母・無回答・未支出の内訳を確認できます。

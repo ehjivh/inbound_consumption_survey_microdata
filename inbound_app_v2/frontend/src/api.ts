@@ -1,11 +1,14 @@
 import axios from 'axios'
 import type {
+  AggregateSettingsInput,
   AttributesResponse,
   DrilldownResponse,
+  ExportCellsRequest,
   FilterOptionsResponse,
   FlowResponse,
   GlobalFilters,
   SatisfactionResponse,
+  SettingsResponse,
   SpendingResponse,
   StatusResponse,
   TimeSeriesResponse
@@ -120,7 +123,7 @@ export async function fetchDrilldown(filters: GlobalFilters): Promise<DrilldownR
   const { data } = await client.post('/api/analysis/drilldown', {
     filters,
     conditions: {},
-    limit: 200
+    limit: 100
   })
   return data
 }
@@ -168,9 +171,15 @@ export async function detectIngest(csvName: string, xlsxName = '') {
 }
 
 // --- Phase 2 集計エンジン ---
-export async function fetchAggregateIndicators(datasetIds: string[], groupBy: string) {
+export async function fetchAggregateIndicators(
+  datasetIds: string[],
+  groupBy: string,
+  settings?: AggregateSettingsInput,
+) {
   const { data } = await client.post('/api/aggregate/indicators', {
-    dataset_ids: datasetIds, group_by: groupBy
+    dataset_ids: datasetIds,
+    group_by: groupBy,
+    ...(settings ? { settings } : {}),
   })
   return data
 }
@@ -266,4 +275,24 @@ export async function fetchTimeSeriesCatalog(survey = 'A1') {
 export async function analyzeTimeSeries(body: Record<string, unknown>) {
   const { data } = await client.post('/api/timeseries/analyze', body)
   return data
+}
+
+// --- Phase 5 設定・サーバー強制CSVエクスポート ---
+export async function fetchSettings(): Promise<SettingsResponse> {
+  const { data } = await client.get('/api/settings')
+  return data
+}
+
+export async function updateSettings(
+  settings: Partial<AggregateSettingsInput>,
+): Promise<SettingsResponse> {
+  const { data } = await client.put('/api/settings', settings)
+  return data
+}
+
+export async function exportCellsCsv(body: ExportCellsRequest): Promise<Blob> {
+  const response = await client.post('/api/export/cells', body, {
+    responseType: 'blob',
+  })
+  return response.data as Blob
 }

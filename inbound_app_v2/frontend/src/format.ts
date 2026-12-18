@@ -143,3 +143,35 @@ export function formatPctChange(pct: number | null | undefined): string {
 }
 
 export const SOURCE_CREDIT = '観光庁『インバウンド消費動向調査』個票データより算出'
+
+export type SettingsLike = {
+  weighted: boolean
+  small_n_threshold: number
+  small_n_mode: 'warn' | 'suppress'
+  missing_rate_threshold: number
+}
+
+export const DEFAULT_APP_SETTINGS: SettingsLike = {
+  weighted: true,
+  small_n_threshold: 30,
+  small_n_mode: 'warn',
+  missing_rate_threshold: 0.10,
+}
+
+export function formatSettingsSummary(s: SettingsLike): string {
+  const weightText = s.weighted ? 'ウェイトバック集計' : '非加重（参考）'
+  const modeText = s.small_n_mode === 'suppress' ? '表示抑制（標本不足）' : '警告付き表示'
+  const mrPct = `${Math.round(s.missing_rate_threshold * 1000) / 10}%`
+  return `${weightText}／小標本閾値 ${s.small_n_threshold}件（${modeText}）／欠損率警告 ${mrPct}`
+}
+
+export function triggerBlobDownload(blob: Blob, fileName: string): void {
+  const url = window.URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = fileName
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  window.URL.revokeObjectURL(url)
+}

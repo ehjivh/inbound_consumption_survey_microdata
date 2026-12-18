@@ -6,10 +6,9 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from ..aggregate.core import AggregateSettings
 from ..people.segments import (PeopleError, analyze_person, axis_catalog,
                                compare_people)
-from .aggregate import SettingsModel
+from .aggregate import SettingsModel, resolve_settings
 
 router = APIRouter(prefix="/api/people", tags=["people"])
 
@@ -19,7 +18,7 @@ class PersonProfileRequest(BaseModel):
     segment: dict[str, list[Any]] = Field(default_factory=dict)
     label: str | None = None
     prefecture_no: int | None = None
-    settings: SettingsModel = Field(default_factory=SettingsModel)
+    settings: SettingsModel | None = None
 
 
 class PersonCompareRequest(BaseModel):
@@ -29,7 +28,7 @@ class PersonCompareRequest(BaseModel):
     label_a: str | None = None
     label_b: str | None = None
     prefecture_no: int | None = None
-    settings: SettingsModel = Field(default_factory=SettingsModel)
+    settings: SettingsModel | None = None
 
 
 @router.get("/axes")
@@ -46,6 +45,7 @@ def get_axes(request: Request, dataset_id: str | None = None,
 @router.post("/profile")
 def profile(request: Request, body: PersonProfileRequest) -> dict:
     """単一セグメントの人ベース集計（基本指標・費目・買物16区分・娯楽12区分・訪問先・満足度）。"""
+    settings = resolve_settings(request, body.settings)
     try:
         return analyze_person(
             request.app.state.registry,
@@ -53,7 +53,7 @@ def profile(request: Request, body: PersonProfileRequest) -> dict:
             segment=body.segment,
             label=body.label,
             prefecture_no=body.prefecture_no,
-            settings=AggregateSettings(**body.settings.model_dump()),
+            settings=settings,
         )
     except PeopleError as e:
         raise HTTPException(400, str(e)) from e
@@ -62,6 +62,7 @@ def profile(request: Request, body: PersonProfileRequest) -> dict:
 @router.post("/compare")
 def compare(request: Request, body: PersonCompareRequest) -> dict:
     """2セグメント間の比較（差・比・構成比差pt・欠損率差・警告フラグ）。"""
+    settings = resolve_settings(request, body.settings)
     try:
         return compare_people(
             request.app.state.registry,
@@ -71,7 +72,7 @@ def compare(request: Request, body: PersonCompareRequest) -> dict:
             label_a=body.label_a,
             label_b=body.label_b,
             prefecture_no=body.prefecture_no,
-            settings=AggregateSettings(**body.settings.model_dump()),
+            settings=settings,
         )
     except PeopleError as e:
         raise HTTPException(400, str(e)) from e

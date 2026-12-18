@@ -6,13 +6,12 @@ from typing import Any, Literal
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from ..aggregate.core import AggregateSettings
 from ..aggregate.indicators import PREFECTURE_NAMES
 from ..ingest.registry import SOURCE_CREDIT
 from ..regions.compare import COMPARISON_MODES, compare_region
 from ..regions.definitions import RegionError
 from ..regions.presets import target_se_rate
-from .aggregate import SettingsModel
+from .aggregate import SettingsModel, resolve_settings
 
 router = APIRouter(prefix="/api/regions", tags=["regions"])
 
@@ -25,7 +24,7 @@ class CompareRequest(BaseModel):
     other_region_id: str | None = None
     other_region: dict[str, Any] | None = None
     filters: dict[str, list[Any]] = Field(default_factory=dict)
-    settings: SettingsModel = Field(default_factory=SettingsModel)
+    settings: SettingsModel | None = None
 
 
 def _store(request: Request):
@@ -61,7 +60,9 @@ def list_regions(request: Request) -> dict:
 @router.post("", status_code=201)
 def create_region(request: Request, body: dict[str, Any]) -> dict:
     try:
-        return _store(request).create(body)
+        res = dict(_store(request).create(body))
+        res["source_credit"] = SOURCE_CREDIT
+        return res
     except RegionError as e:
         raise HTTPException(400, str(e)) from e
 
@@ -73,7 +74,9 @@ def import_region(request: Request, body: dict[str, Any]) -> dict:
     body.pop("id", None)
     body.pop("preset", None)
     try:
-        return _store(request).create(body)
+        res = dict(_store(request).create(body))
+        res["source_credit"] = SOURCE_CREDIT
+        return res
     except RegionError as e:
         raise HTTPException(400, str(e)) from e
 
@@ -113,7 +116,9 @@ def get_region(request: Request, region_id: str) -> dict:
     definition = _store(request).get(region_id)
     if not definition:
         raise HTTPException(404, f"地域定義が見つからない: {region_id}")
-    return definition
+    res = dict(definition)
+    res["source_credit"] = SOURCE_CREDIT
+    return res
 
 
 @router.get("/{region_id}/export")
@@ -122,13 +127,17 @@ def export_region(request: Request, region_id: str) -> dict:
     definition = _store(request).get(region_id)
     if not definition:
         raise HTTPException(404, f"地域定義が見つからない: {region_id}")
-    return definition
+    res = dict(definition)
+    res["source_credit"] = SOURCE_CREDIT
+    return res
 
 
 @router.put("/{region_id}")
 def update_region(request: Request, region_id: str, body: dict[str, Any]) -> dict:
     try:
-        return _store(request).update(region_id, body)
+        res = dict(_store(request).update(region_id, body))
+        res["source_credit"] = SOURCE_CREDIT
+        return res
     except RegionError as e:
         raise HTTPException(400, str(e)) from e
 
@@ -139,7 +148,7 @@ def delete_region(request: Request, region_id: str) -> dict:
         _store(request).delete(region_id)
     except RegionError as e:
         raise HTTPException(400, str(e)) from e
-    return {"deleted": region_id}
+    return {"deleted": region_id, "source_credit": SOURCE_CREDIT}
 
 
 @router.post("/compare")
@@ -149,11 +158,12 @@ def compare(request: Request, body: CompareRequest) -> dict:
     other = None
     if body.comparison_mode == "other_region":
         other = _resolve(request, body.other_region_id, body.other_region, "比較地域")
+    settings = resolve_settings(request, body.settings)
     try:
         return compare_region(
             request.app.state.registry, body.dataset_ids, target,
             comparison_mode=body.comparison_mode, other_region=other,
-            settings=AggregateSettings(**body.settings.model_dump()),
+            settings=settings,
             filters=body.filters)
     except RegionError as e:
         raise HTTPException(400, str(e)) from e

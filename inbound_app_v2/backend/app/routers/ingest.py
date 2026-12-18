@@ -43,24 +43,29 @@ def list_datasets(request: Request) -> dict:
 @router.post("/detect")
 def detect(request: Request, body: DetectRequest) -> dict:
     """ファイル名から判定し、利用者確認用の結果を返す（取り込みはしない）。"""
-    return _registry(request).detect(body.csv_name, body.xlsx_name).to_dict()
+    res = _registry(request).detect(body.csv_name, body.xlsx_name).to_dict()
+    res["source_credit"] = SOURCE_CREDIT
+    return res
 
 
 @router.post("/scan-folder")
 def scan_folder(request: Request, body: ScanRequest) -> dict:
     if not Path(body.folder).is_dir():
         raise HTTPException(400, "フォルダが存在しない")
-    return {"candidates": _registry(request).scan(body.folder)}
+    return {"candidates": _registry(request).scan(body.folder),
+            "source_credit": SOURCE_CREDIT}
 
 
 @router.post("/register-folder")
 def register_folder(request: Request, body: RegisterFolderRequest) -> dict:
+    missing_threshold = request.app.state.settings_store.load().missing_rate_threshold
     try:
         reports = _registry(request).ingest_folder(
             body.folder,
             confirmed_ids=set(body.confirmed_ids),
             confirmed_csv_paths=(set(body.confirmed_csv_paths)
-                                 if body.confirmed_csv_paths is not None else None))
+                                 if body.confirmed_csv_paths is not None else None),
+            missing_threshold=missing_threshold)
     except IngestError as e:
         raise HTTPException(400, str(e)) from e
     return {"reports": reports, "source_credit": SOURCE_CREDIT}
@@ -93,6 +98,7 @@ async def upload(request: Request,
     identity = Identity(survey=survey, year=year, quarter=quarter,
                         period_label=period_label, release=clean_release,
                         evidence=["利用者確認済み"])
+    missing_threshold = request.app.state.settings_store.load().missing_rate_threshold
     with tempfile.TemporaryDirectory() as tmp:
         csv_path = Path(tmp) / Path(csv_file.filename or "data.csv").name
         xlsx_path = Path(tmp) / Path(xlsx_file.filename or "variables.xlsx").name
@@ -100,7 +106,9 @@ async def upload(request: Request,
             with open(dest, "wb") as f:
                 shutil.copyfileobj(upload_file.file, f)
         try:
-            report = _registry(request).ingest(csv_path, xlsx_path, identity)
+            report = _registry(request).ingest(
+                csv_path, xlsx_path, identity,
+                missing_threshold=missing_threshold)
         except IngestError as e:
             raise HTTPException(400, str(e)) from e
     return {"report": report, "source_credit": SOURCE_CREDIT}
@@ -109,7 +117,9 @@ async def upload(request: Request,
 @router.get("/datasets/{dataset_id}/report")
 def get_report(request: Request, dataset_id: str) -> dict:
     try:
-        return _registry(request).load_report(dataset_id)
+        report = _registry(request).load_report(dataset_id)
+        report.setdefault("source_credit", SOURCE_CREDIT)
+        return report
     except IngestError as e:
         raise HTTPException(404, str(e)) from e
 
@@ -117,6 +127,8 @@ def get_report(request: Request, dataset_id: str) -> dict:
 @router.get("/datasets/{dataset_id}/schema")
 def get_schema(request: Request, dataset_id: str) -> dict:
     try:
-        return _registry(request).load_schema(dataset_id)
+        schema = _registry(request).load_schema(dataset_id)
+        schema["source_credit"] = SOURCE_CREDIT
+        return schema
     except IngestError as e:
         raise HTTPException(404, str(e)) from e

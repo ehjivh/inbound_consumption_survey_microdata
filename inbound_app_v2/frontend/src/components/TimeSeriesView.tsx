@@ -1,24 +1,18 @@
 import { useEffect, useMemo, useState } from 'react'
 import ReactECharts from 'echarts-for-react'
 import {
-  analyzeTimeSeries, fetchPeopleAxes, fetchRegions, fetchTimeSeriesCatalog,
+  analyzeTimeSeries, exportCellsCsv, fetchPeopleAxes, fetchRegions, fetchTimeSeriesCatalog,
 } from '../api'
 import {
   SOURCE_CREDIT, datasetLabel, formatCell, formatCellDetail, formatDiff,
-  formatPctChange, formatValue, type CellLike,
+  formatPctChange, formatValue, triggerBlobDownload, type CellLike,
 } from '../format'
 import type {
   AggregateSettingsInput, SegmentAxis, TimeSeriesChange,
   TimeSeriesMetricCatalogItem,
 } from '../types'
 import type { IngestDataset } from './DataManagement'
-
-const DEFAULT_SETTINGS: AggregateSettingsInput = {
-  weighted: true,
-  small_n_threshold: 30,
-  small_n_mode: 'warn',
-  missing_rate_threshold: 0.10,
-}
+import SettingsBar from './SettingsBar'
 
 function surveyOf(datasetId: string): string {
   const m = datasetId.match(/^(A1|B1|B2)_/)
@@ -47,7 +41,15 @@ function formatMissingRates(cell: CellLike | null | undefined): string {
 }
 
 /** 時系列分析画面: 四半期推移・前年同期比・直前期比（季節性注意）・欠損率推移・暦年集計。 */
-export default function TimeSeriesView({ datasets }: { datasets: IngestDataset[] }) {
+export default function TimeSeriesView({
+  datasets,
+  settings,
+  onOpenSettings,
+}: {
+  datasets: IngestDataset[]
+  settings: AggregateSettingsInput
+  onOpenSettings: () => void
+}) {
   const surveysPresent = useMemo(() => {
     const s = Array.from(new Set(datasets.map((d) => surveyOf(d.dataset_id))))
       .filter((x) => x === 'A1' || x === 'B1')
@@ -65,7 +67,6 @@ export default function TimeSeriesView({ datasets }: { datasets: IngestDataset[]
   const [filterValues, setFilterValues] = useState<string[]>([])
   const [prefectures, setPrefectures] = useState<Array<{ no: number; name: string }>>([])
   const [prefectureNo, setPrefectureNo] = useState<string>('')
-  const [settings, setSettings] = useState<AggregateSettingsInput>(DEFAULT_SETTINGS)
 
   const [result, setResult] = useState<any>(null)
   const [chartMetricKey, setChartMetricKey] = useState<string>('')
@@ -183,9 +184,16 @@ export default function TimeSeriesView({ datasets }: { datasets: IngestDataset[]
     const pts: any[] = chartSeries.points ?? []
     const isRate = chartSeries.unit === '割合'
     return {
+      title: {
+        text: chartSeries.label,
+        subtext: SOURCE_CREDIT,
+        left: 'left',
+        textStyle: { fontSize: 13, fontWeight: 600 },
+        subtextStyle: { fontSize: 11, color: '#4a5b54' },
+      },
       tooltip: { trigger: 'axis' },
       legend: { bottom: 0 },
-      grid: { left: 16, right: 20, top: 28, bottom: 48, containLabel: true },
+      grid: { left: 16, right: 20, top: 60, bottom: 48, containLabel: true },
       xAxis: { type: 'category', data: pts.map((p) => p.period_label) },
       yAxis: [
         { type: 'value', name: isRate ? '%' : chartSeries.unit },
@@ -214,6 +222,196 @@ export default function TimeSeriesView({ datasets }: { datasets: IngestDataset[]
     }
   }, [chartSeries])
 
+  const onExportSeriesCsv = async () => {
+    if (!result) return
+    setError('')
+    const fileName = `timeseries_quarterly_${result.survey}.csv`
+    const rows: Array<Record<string, unknown>> = []
+    for (const s of result.series ?? []) {
+      for (const pt of s.points ?? []) {
+        const flags = Array.from(new Set([
+          ...(pt.cell?.flags ?? []),
+          ...(pt.yoy?.flags ?? []),
+          ...(pt.qoq?.flags ?? []),
+        ]))
+        rows.push({
+          section: '四半期推移',
+          label: s.label,
+          extra: {
+            '期': pt.period_label,
+            '速報区分': pt.release ?? '',
+            '前年同期比': formatChangeCell(pt.yoy, s.unit),
+            '直前期比（季節性注意）': formatChangeCell(pt.qoq, s.unit),
+          },
+          cell: pt.cell,
+          flags,
+          note: [pt.cell?.note, pt.qoq?.note].filter(Boolean).join('；'),
+        })
+      }
+    }
+    try {
+      const blob = await exportCellsCsv({
+        title: `時系列 四半期推移（${result.survey}／${result.segment?.label ?? '全体'}）`,
+        filename: fileName,
+        mode: 'single',
+        extra_columns: ['期', '速報区分', '前年同期比', '直前期比（季節性注意）'],
+        metadata: {
+          '調査種別': result.survey,
+          '対象条件': result.segment?.label ?? '全体',
+          '対象期間': (result.periods ?? []).map((p: any) => p.period_label).join('・'),
+          '季節性注意': result.seasonality_note,
+        },
+        rows,
+        settings: result.settings ?? settings,
+      })
+      triggerBlobDownload(blob, fileName)
+    } catch (e: any) {
+      setError(e?.response?.data?.detail ?? '四半期推移CSVのダウンロードに失敗しました。')
+    }
+  }
+
+  const onExportMissingTrendCsv = async () => {
+    if (!result) return
+    setError('')
+    const fileName = `timeseries_missing_trends_${result.survey}.csv`
+    const rows: Array<Record<string, unknown>> = []
+    for (const row of result.missing_rate_trends ?? []) {
+      for (const pt of row.points ?? []) {
+        rows.push({
+          section: '欠損率推移',
+          label: row.label,
+          extra: {
+            '期': pt.period_label,
+            '前期差（pt）': pt.delta_points != null ? pt.delta_points.toFixed(1) : '',
+          },
+          cell: {
+            value: pt.missing_rate,
+            unit: '割合',
+            denominator: '全体（非該当除く）',
+            n_total: pt.n_total,
+            n_valid: pt.n_valid,
+            n_unknown: pt.n_unknown,
+            n_not_applicable: pt.n_not_applicable,
+            n_blank: pt.n_blank,
+            missing_rate: pt.missing_rate,
+            missing_rate_weighted: pt.missing_rate_weighted,
+            flags: pt.warning ? ['欠損率警告'] : [],
+          },
+        })
+      }
+    }
+    try {
+      const blob = await exportCellsCsv({
+        title: `時系列 欠損率推移（${result.survey}／${result.segment?.label ?? '全体'}）`,
+        filename: fileName,
+        mode: 'single',
+        extra_columns: ['期', '前期差（pt）'],
+        metadata: {
+          '調査種別': result.survey,
+          '対象条件': result.segment?.label ?? '全体',
+        },
+        rows,
+        settings: result.settings ?? settings,
+      })
+      triggerBlobDownload(blob, fileName)
+    } catch (e: any) {
+      setError(e?.response?.data?.detail ?? '欠損率推移CSVのダウンロードに失敗しました。')
+    }
+  }
+
+  const onExportCalendarCsv = async () => {
+    if (!result) return
+    setError('')
+    const fileName = `timeseries_calendar_years_${result.survey}.csv`
+    const rows: Array<Record<string, unknown>> = []
+    for (const cy of result.calendar_years ?? []) {
+      for (const s of result.series ?? []) {
+        const cell = cy.is_complete_year && cy.metrics ? cy.metrics[s.key] : {
+          value: null,
+          unit: s.unit,
+          denominator: '4四半期結合',
+          n_total: cy.rows_total ?? 0,
+          n_valid: null,
+          n_unknown: null,
+          n_blank: null,
+          missing_rate: null,
+          flags: ['部分年（算出せず）'],
+          note: cy.note,
+        }
+        const yoy = cy.is_complete_year ? cy.yoy?.[s.key] : null
+        rows.push({
+          section: '暦年集計',
+          label: s.label,
+          extra: {
+            '年': `${cy.year}年`,
+            '区分': cy.status_label,
+            '収録四半期': (cy.quarters_present ?? []).map((q: number) => `Q${q}`).join(', '),
+            '前年比': yoy ? formatChangeCell(yoy, s.unit) : '',
+          },
+          cell,
+          note: cy.note,
+        })
+      }
+    }
+    try {
+      const blob = await exportCellsCsv({
+        title: `時系列 暦年集計（${result.survey}／${result.segment?.label ?? '全体'}）`,
+        filename: fileName,
+        mode: 'single',
+        extra_columns: ['年', '区分', '収録四半期', '前年比'],
+        metadata: {
+          '調査種別': result.survey,
+          '対象条件': result.segment?.label ?? '全体',
+        },
+        rows,
+        settings: result.settings ?? settings,
+      })
+      triggerBlobDownload(blob, fileName)
+    } catch (e: any) {
+      setError(e?.response?.data?.detail ?? '暦年集計CSVのダウンロードに失敗しました。')
+    }
+  }
+
+  const onExportCompositionCsv = async () => {
+    if (!result?.composition_series?.calculable) return
+    setError('')
+    const fileName = `timeseries_composition_${result.survey}.csv`
+    const rows: Array<Record<string, unknown>> = []
+    for (const cat of result.composition_series.categories ?? []) {
+      for (const pt of cat.points ?? []) {
+        rows.push({
+          section: result.composition_series.label,
+          label: cat.label,
+          extra: {
+            '期': pt.period_label,
+            '前年同期差（pt）':
+              pt.yoy?.calculable && pt.yoy.share_diff_points != null
+                ? pt.yoy.share_diff_points.toFixed(1)
+                : '',
+          },
+          cell: pt.cell,
+        })
+      }
+    }
+    try {
+      const blob = await exportCellsCsv({
+        title: `時系列 属性構成比推移（${result.composition_series.label}／${result.survey}）`,
+        filename: fileName,
+        mode: 'single',
+        extra_columns: ['期', '前年同期差（pt）'],
+        metadata: {
+          '調査種別': result.survey,
+          '対象条件': result.segment?.label ?? '全体',
+        },
+        rows,
+        settings: result.settings ?? settings,
+      })
+      triggerBlobDownload(blob, fileName)
+    } catch (e: any) {
+      setError(e?.response?.data?.detail ?? '構成比推移CSVのダウンロードに失敗しました。')
+    }
+  }
+
   return (
     <section className="panel">
       <h2 className="panel-title">時系列分析（四半期推移・前年同期比・欠損率推移）</h2>
@@ -222,6 +420,7 @@ export default function TimeSeriesView({ datasets }: { datasets: IngestDataset[]
         直前期比（参考・季節性注意）・欠損率の推移・暦年集計（4四半期そろいの年のみ）を表示します。
         異なる調査種別のデータセットは合算・混在させません。
       </p>
+      <SettingsBar settings={settings} onOpenSettings={onOpenSettings} />
 
       {datasets.length === 0 && (
         <p className="message error">先に「1. データ管理」タブで調査データを取り込んでください。</p>
@@ -347,54 +546,6 @@ export default function TimeSeriesView({ datasets }: { datasets: IngestDataset[]
         )}
       </div>
 
-      <details style={{ marginTop: 10 }}>
-        <summary>集計設定（小標本警告・表示抑制・欠損率警告の閾値）</summary>
-        <div className="action-row">
-          <label style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-            <input
-              type="checkbox"
-              checked={settings.weighted}
-              onChange={(e) => setSettings({ ...settings, weighted: e.target.checked })}
-            />
-            <span>ウェイトバック集計（オフで非加重・参考）</span>
-          </label>
-          <label>
-            小標本閾値（既定30）
-            <input
-              type="number"
-              min={1}
-              max={1000}
-              value={settings.small_n_threshold}
-              onChange={(e) => setSettings({ ...settings, small_n_threshold: Number(e.target.value) || 30 })}
-              style={{ width: 90 }}
-            />
-          </label>
-          <label>
-            小標本セルの扱い
-            <select
-              value={settings.small_n_mode}
-              onChange={(e) => setSettings({ ...settings, small_n_mode: e.target.value as 'warn' | 'suppress' })}
-            >
-              <option value="warn">警告付き表示（既定）</option>
-              <option value="suppress">表示抑制（標本不足）</option>
-            </select>
-          </label>
-          <label>
-            欠損率警告閾値（%、既定10）
-            <input
-              type="number"
-              min={1}
-              max={100}
-              value={Math.round(settings.missing_rate_threshold * 100)}
-              onChange={(e) =>
-                setSettings({ ...settings, missing_rate_threshold: (Number(e.target.value) || 10) / 100 })
-              }
-              style={{ width: 90 }}
-            />
-          </label>
-        </div>
-      </details>
-
       <div className="action-row" style={{ alignItems: 'center' }}>
         <button
           className="btn-primary"
@@ -403,6 +554,11 @@ export default function TimeSeriesView({ datasets }: { datasets: IngestDataset[]
         >
           {busy ? '集計中…' : '推移を集計する'}
         </button>
+        {result && (
+          <button type="button" className="btn-ghost" onClick={onExportSeriesCsv}>
+            四半期推移 CSV ダウンロード（出典・精度情報付き）
+          </button>
+        )}
         {message && <span className="meta-note">{message}</span>}
       </div>
       {error && <div className="message error">{error}</div>}
@@ -539,7 +695,12 @@ export default function TimeSeriesView({ datasets }: { datasets: IngestDataset[]
           ))}
 
           {/* 欠損率の推移 */}
-          <h3 style={{ marginTop: 20 }}>欠損率の推移（主要指標）</h3>
+          <div className="chart-head" style={{ marginTop: 20 }}>
+            <h3 style={{ margin: 0 }}>欠損率の推移（主要指標）</h3>
+            <button type="button" className="btn-ghost" onClick={onExportMissingTrendCsv}>
+              欠損率推移 CSV
+            </button>
+          </div>
           <p className="meta-note">
             欠損率の変化が指標値の見かけ上の変化として現れていないかを確認するための期別推移です（閾値既定10%）。
           </p>
@@ -579,7 +740,12 @@ export default function TimeSeriesView({ datasets }: { datasets: IngestDataset[]
           </div>
 
           {/* 暦年集計 */}
-          <h3 style={{ marginTop: 20 }}>暦年集計（4四半期そろいの年のみ算出）</h3>
+          <div className="chart-head" style={{ marginTop: 20 }}>
+            <h3 style={{ margin: 0 }}>暦年集計（4四半期そろいの年のみ算出）</h3>
+            <button type="button" className="btn-ghost" onClick={onExportCalendarCsv}>
+              暦年集計 CSV
+            </button>
+          </div>
           <p className="meta-note">
             Q1〜Q4の4四半期がそろった年のみ、四半期データを結合（行の合算）して暦年値を算出します。
             4四半期がそろっていない年は「部分年」として明示し、年次値と混ぜません。
@@ -632,7 +798,14 @@ export default function TimeSeriesView({ datasets }: { datasets: IngestDataset[]
           {/* 属性構成比の推移 */}
           {result.composition_series && (
             <div style={{ marginTop: 20 }}>
-              <h3>属性構成比の推移（{result.composition_series.label}）</h3>
+              <div className="chart-head">
+                <h3 style={{ margin: 0 }}>属性構成比の推移（{result.composition_series.label}）</h3>
+                {result.composition_series.calculable && (
+                  <button type="button" className="btn-ghost" onClick={onExportCompositionCsv}>
+                    属性構成比推移 CSV
+                  </button>
+                )}
+              </div>
               {!result.composition_series.calculable ? (
                 <p className="meta-note">算出不能: {result.composition_series.reason}</p>
               ) : (

@@ -6,11 +6,10 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from ..aggregate.core import AggregateSettings
 from ..regions.definitions import RegionError, validate_definition
 from ..timeseries.service import (TimeSeriesError, analyze_timeseries,
                                   timeseries_catalog)
-from .aggregate import SettingsModel
+from .aggregate import SettingsModel, resolve_settings
 
 router = APIRouter(prefix="/api/timeseries", tags=["timeseries"])
 
@@ -23,7 +22,7 @@ class TimeSeriesAnalyzeRequest(BaseModel):
     region: dict[str, Any] | None = None
     prefecture_no: int | None = None
     composition_axis: str | None = None
-    settings: SettingsModel = Field(default_factory=SettingsModel)
+    settings: SettingsModel | None = None
 
 
 @router.get("/catalog")
@@ -45,6 +44,7 @@ def analyze(request: Request, body: TimeSeriesAnalyzeRequest) -> dict:
         region = request.app.state.region_store.get(body.region_id)
         if not region:
             raise HTTPException(404, f"地域定義が見つからない: {body.region_id}")
+    settings = resolve_settings(request, body.settings)
     try:
         return analyze_timeseries(
             request.app.state.registry,
@@ -54,7 +54,7 @@ def analyze(request: Request, body: TimeSeriesAnalyzeRequest) -> dict:
             region=region,
             prefecture_no=body.prefecture_no,
             composition_axis=body.composition_axis,
-            settings=AggregateSettings(**body.settings.model_dump()),
+            settings=settings,
         )
     except TimeSeriesError as e:
         raise HTTPException(400, str(e)) from e

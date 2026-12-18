@@ -178,7 +178,8 @@ class DatasetRegistry:
 
     def ingest_folder(self, folder: str | Path,
                       confirmed_ids: set[str] | None = None,
-                      confirmed_csv_paths: set[str] | None = None) -> list[dict]:
+                      confirmed_csv_paths: set[str] | None = None,
+                      missing_threshold: float = DEFAULT_MISSING_RATE_THRESHOLD) -> list[dict]:
         """フォルダ一括配置。判定できた候補のみ、確認済みID（またはCSVパス）に限って取り込む。"""
         reports = []
         for cand in scan_folder(folder):
@@ -190,7 +191,8 @@ class DatasetRegistry:
                     continue
             elif confirmed_ids is not None and ident.dataset_id not in confirmed_ids:
                 continue
-            reports.append(self.ingest(cand.csv_path, cand.xlsx_path, ident))
+            reports.append(self.ingest(cand.csv_path, cand.xlsx_path, ident,
+                                       missing_threshold=missing_threshold))
         return reports
 
     # --- 読み出し（後続フェーズ用） ---

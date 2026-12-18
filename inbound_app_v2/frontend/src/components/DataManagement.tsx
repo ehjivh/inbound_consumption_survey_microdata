@@ -4,6 +4,8 @@ import {
   uploadIngest,
 } from '../api'
 import { SOURCE_CREDIT, datasetLabel } from '../format'
+import type { AggregateSettingsInput } from '../types'
+import SettingsBar from './SettingsBar'
 
 type Candidate = {
   csv_path: string
@@ -25,6 +27,8 @@ export type IngestDataset = {
 
 type Props = {
   datasets: IngestDataset[]
+  settings: AggregateSettingsInput
+  onOpenSettings: () => void
   onChanged: () => Promise<void>
   onGoCompare: () => void
 }
@@ -48,7 +52,7 @@ function highMissingVariables(report: any): Array<{ name: string; b: any }> {
 }
 
 /** データ管理: 一覧、フォルダ取り込み、個別アップロード、取り込みレポート。 */
-export default function DataManagement({ datasets, onChanged, onGoCompare }: Props) {
+export default function DataManagement({ datasets, settings, onOpenSettings, onChanged, onGoCompare }: Props) {
   const [folder, setFolder] = useState('')
   const [candidates, setCandidates] = useState<Candidate[]>([])
   const [confirmedPaths, setConfirmedPaths] = useState<Set<string>>(new Set())
@@ -138,6 +142,11 @@ export default function DataManagement({ datasets, onChanged, onGoCompare }: Pro
       <h2 className="panel-title">データ管理（調査データの取り込み）</h2>
       <p>{SOURCE_CREDIT}。個票データはこのPC内でのみ処理され、外部へ送信されません。
         観光庁からダウンロードした個票CSVと変数リスト（xlsx）を、期ごとに取り込んでください。</p>
+      <SettingsBar
+        settings={settings}
+        onOpenSettings={onOpenSettings}
+        note="新規取り込み時の欠損率警告閾値に適用されます。取り込み済みレポートの判定は取り込み時点の閾値のまま保持されます"
+      />
       {datasets.length === 0 ? (
         <p>まだ取り込まれていません。下のどちらかの方法で取り込んでください。</p>
       ) : (
@@ -202,8 +211,9 @@ export default function DataManagement({ datasets, onChanged, onGoCompare }: Pro
           {highMissing.length > 0 && (
             <>
               <p className="meta-note">
-                欠損率が閾値（{((report.missing_rate_threshold ?? 0.1) * 100).toFixed(0)}%）を超えた主な列
-                （全{highMissing.length}件中 上位{Math.min(15, highMissing.length)}件）:
+                欠損率が取り込み時点の閾値（{((report.missing_rate_threshold ?? 0.1) * 100).toFixed(1)}%）を超えた主な列
+                （全{highMissing.length}件中 上位{Math.min(15, highMissing.length)}件。
+                設定変更後にこのレポートへ反映したい場合は、同じ期を再取り込みしてください）:
               </p>
               <div className="table-wrap detail-table-wrap">
                 <table className="table-compact">

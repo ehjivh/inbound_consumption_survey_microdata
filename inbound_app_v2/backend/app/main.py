@@ -6,7 +6,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from .datastore import DataStore
-from .ingest.registry import DatasetRegistry
+from .ingest.registry import SOURCE_CREDIT, DatasetRegistry
 from .routers.aggregate import router as aggregate_router
 from .routers.analysis import router as analysis_router
 from .routers.datasets import router as datasets_router
@@ -15,8 +15,10 @@ from .regions.definitions import RegionStore
 from .routers.ingest import router as ingest_router
 from .routers.people import router as people_router
 from .routers.regions import router as regions_router
+from .routers.settings import router as settings_router
 from .routers.system import router as system_router
 from .routers.timeseries import router as timeseries_router
+from .settings import SettingsStore
 
 
 def create_app() -> FastAPI:
@@ -38,6 +40,7 @@ def create_app() -> FastAPI:
     app.state.store = DataStore(project_root=project_root)
     app.state.registry = DatasetRegistry(project_root / "data_local")
     app.state.region_store = RegionStore(app.state.registry.root)
+    app.state.settings_store = SettingsStore(app.state.registry.root)
 
     app.include_router(system_router)
     app.include_router(datasets_router)
@@ -48,10 +51,14 @@ def create_app() -> FastAPI:
     app.include_router(regions_router)
     app.include_router(people_router)
     app.include_router(timeseries_router)
+    app.include_router(settings_router)
 
     @app.get("/")
     def root() -> dict[str, str]:
-        return {"message": "インバウンド可視化APIが起動中です"}
+        return {
+            "message": "インバウンド可視化APIが起動中です",
+            "source_credit": SOURCE_CREDIT,
+        }
 
     return app
 

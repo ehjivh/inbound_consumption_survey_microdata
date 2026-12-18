@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 
 from ..models import (
     AttributesRequest,
@@ -41,4 +41,9 @@ def attributes_analysis(request: Request, req: AttributesRequest) -> dict:
 
 @router.post("/drilldown")
 def drilldown_analysis(request: Request, req: DrilldownRequest) -> dict:
-    return request.app.state.store.analyze_drilldown(req)
+    settings = request.app.state.settings_store.load()
+    try:
+        return request.app.state.store.analyze_drilldown(
+            req, small_n_threshold=settings.small_n_threshold)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e

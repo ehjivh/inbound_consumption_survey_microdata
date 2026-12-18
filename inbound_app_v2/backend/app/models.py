@@ -4,6 +4,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from .ingest.registry import SOURCE_CREDIT
+
 
 class GlobalFilters(BaseModel):
     survey_rounds: list[str] = Field(default_factory=list)
@@ -43,7 +45,7 @@ class AttributesRequest(BaseModel):
 class DrilldownRequest(BaseModel):
     filters: GlobalFilters = Field(default_factory=GlobalFilters)
     conditions: dict[str, Any] = Field(default_factory=dict)
-    limit: int = 200
+    limit: int = 100
 
 
 class ExportRequest(BaseModel):
@@ -58,6 +60,7 @@ class LoadResponse(BaseModel):
     columns: int
     files: list[str]
     message: str
+    source_credit: str = SOURCE_CREDIT
 
 
 class FilterOptionsResponse(BaseModel):
@@ -66,6 +69,7 @@ class FilterOptionsResponse(BaseModel):
     entry_ports: list[str]
     exit_ports: list[str]
     prefectures: list[str]
+    source_credit: str = SOURCE_CREDIT
 
 
 class MetaInfoResponse(BaseModel):
@@ -75,3 +79,4 @@ class MetaInfoResponse(BaseModel):
     file_count: int
     files: list[str]
     message: str
+    source_credit: str = SOURCE_CREDIT

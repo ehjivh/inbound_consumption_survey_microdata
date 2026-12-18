@@ -1,13 +1,15 @@
 import { useEffect, useState } from 'react'
 import {
-  compareRegion, createRegion, deleteRegion, exportRegion, fetchRegions,
+  compareRegion, createRegion, deleteRegion, exportCellsCsv, exportRegion, fetchRegions,
   importRegion, searchPlaces, updateRegion,
 } from '../api'
 import {
   SOURCE_CREDIT, datasetLabel, formatCell, formatDiff, formatValue,
-  type CellLike,
+  triggerBlobDownload, type CellLike,
 } from '../format'
+import type { AggregateSettingsInput } from '../types'
 import type { IngestDataset } from './DataManagement'
+import SettingsBar from './SettingsBar'
 
 type Place = { code: string; name: string; prefecture_no: number | null }
 type Region = {
@@ -92,7 +94,15 @@ function kpiDisplayValue(cell: CellLike | null): string {
 }
 
 /** 地域比較画面: ①データ ②地域 ③比較対象を選んで、特色と現状を読む。 */
-export default function RegionCompare({ datasets }: { datasets: IngestDataset[] }) {
+export default function RegionCompare({
+  datasets,
+  settings,
+  onOpenSettings,
+}: {
+  datasets: IngestDataset[]
+  settings: AggregateSettingsInput
+  onOpenSettings: () => void
+}) {
   const [datasetId, setDatasetId] = useState('')
   const [regions, setRegions] = useState<Region[]>([])
   const [prefectures, setPrefectures] = useState<
@@ -151,6 +161,7 @@ export default function RegionCompare({ datasets }: { datasets: IngestDataset[] 
         dataset_ids: [datasetId], target_id: targetId,
         comparison_mode: mode,
         other_region_id: mode === 'other_region' ? otherId : undefined,
+        settings,
       })
       setResult(data)
       setShowAllRanking(false)
@@ -159,6 +170,178 @@ export default function RegionCompare({ datasets }: { datasets: IngestDataset[] 
       setError(e?.response?.data?.detail
         ?? '地域比較に失敗しました。データと地域の選択を確認してください。')
     } finally { setBusy(false) }
+  }
+
+  const onExportContrastCsv = async () => {
+    if (!result) return
+    setError('')
+    const targetName = result.target?.name ?? '対象地域'
+    const compName = result.comparison_label ?? '比較対象'
+    const fileName = `region_compare_${datasetId}.csv`
+    try {
+      const rows = (result.contrast ?? []).map((r: ContrastRow) => ({
+        section: r.section ?? '指標',
+        label: r.label,
+        target: r.target,
+        comparison: r.comparison,
+        diff: r.diff,
+        ratio: r.ratio,
+        share_diff_points: r.share_diff_points,
+        missing_rate_diff: r.missing_rate_diff,
+        flags: r.flags ?? [],
+      }))
+      const blob = await exportCellsCsv({
+        title: `地域比較対比表（${targetName} vs ${compName}／${datasetLabel(datasetId)}）`,
+        filename: fileName,
+        mode: 'compare',
+        target_label: targetName,
+        comparison_label: compName,
+        metadata: {
+          '対象データセット': datasetLabel(datasetId),
+          '対象地域': targetName,
+          '比較対象': compName,
+          '対象回答者数': result.counts?.n_target,
+          '比較回答者数': result.counts?.n_comparison,
+        },
+        rows,
+        settings: result.settings ?? settings,
+      })
+      triggerBlobDownload(blob, fileName)
+    } catch (e: any) {
+      setError(e?.response?.data?.detail ?? '対比表CSVのダウンロードに失敗しました。')
+    }
+  }
+
+  const onExportRankingCsv = async () => {
+    if (!result) return
+    setError('')
+    const targetName = result.target?.name ?? '対象地域'
+    const compName = result.comparison_label ?? '比較対象'
+    const contrastMap = new Map<string, ContrastRow>(
+      (result.contrast ?? []).map((r: ContrastRow) => [r.key, r]),
+    )
+    const fileName = `region_feature_ranking_${datasetId}.csv`
+    try {
+      const rows = (result.feature_ranking ?? []).map((e: any) => {
+        const matched = contrastMap.get(e.key)
+        return {
+          section: e.section ?? '特色ランキング',
+          label: e.label,
+          extra: { '順位': e.rank ?? '対象外' },
+          target: matched?.target ?? {
+            value: e.target_value,
+            unit: '割合',
+            denominator: '有効回答',
+            n_valid: e.target_denominator_n,
+            n_matched: e.target_n_matched,
+            n_unspent: e.target_n_unspent,
+            n_unknown: null,
+            n_blank: null,
+            missing_rate: null,
+            flags: [],
+          },
+          comparison: matched?.comparison ?? {
+            value: e.comparison_value,
+            unit: '割合',
+            denominator: '有効回答',
+            n_valid: e.comparison_denominator_n,
+            n_matched: e.comparison_n_matched,
+            n_unspent: e.comparison_n_unspent,
+            n_unknown: null,
+            n_blank: null,
+            missing_rate: null,
+            flags: [],
+          },
+          diff: matched?.diff ?? (e.target_value - e.comparison_value),
+          ratio: matched?.ratio ?? (e.comparison_value ? e.target_value / e.comparison_value : null),
+          share_diff_points: e.share_diff_points,
+          missing_rate_diff: e.missing_rate_diff,
+          flags: e.flags ?? [],
+        }
+      })
+      const blob = await exportCellsCsv({
+        title: `特色ランキング（${targetName} vs ${compName}／${datasetLabel(datasetId)}）`,
+        filename: fileName,
+        mode: 'compare',
+        extra_columns: ['順位'],
+        target_label: targetName,
+        comparison_label: compName,
+        metadata: {
+          '対象データセット': datasetLabel(datasetId),
+          '対象地域': targetName,
+          '比較対象': compName,
+        },
+        rows,
+        settings: result.settings ?? settings,
+      })
+      triggerBlobDownload(blob, fileName)
+    } catch (e: any) {
+      setError(e?.response?.data?.detail ?? '特色ランキングCSVのダウンロードに失敗しました。')
+    }
+  }
+
+  const onExportItineraryCsv = async () => {
+    if (!result?.itinerary) return
+    setError('')
+    const targetName = result.target?.name ?? '対象地域'
+    const nTarget = result.counts?.n_target ?? 0
+    const fileName = `region_itinerary_${datasetId}.csv`
+    const blocks: Array<[string, any[] | undefined]> = [
+      ['あわせて訪れた訪問地', result.itinerary?.co_visited_places],
+      ['あわせて訪れた都道府県', result.itinerary?.co_visited_prefectures],
+      ['地域の中の訪問地', result.itinerary?.internal_places],
+      ['対象地域の前に訪れた場所', result.itinerary?.previous_places],
+      ['対象地域の後に訪れた場所', result.itinerary?.next_places],
+      ['入国港', result.itinerary?.ports?.entry_port],
+      ['出国港', result.itinerary?.ports?.exit_port],
+    ]
+    try {
+      const rows: Array<Record<string, unknown>> = []
+      for (const [sec, entries] of blocks) {
+        for (const e of entries ?? []) {
+          const flags = Array.isArray(e.flags) ? [...e.flags] : []
+          if (e.suppressed && !flags.includes('表示抑制（標本不足）')) {
+            flags.push('表示抑制（標本不足）')
+          } else if (e.small_n && !e.suppressed && !flags.includes('小標本警告')) {
+            flags.push('小標本警告')
+          }
+          rows.push({
+            section: sec,
+            label: e.label,
+            cell: {
+              value: e.suppressed ? null : e.share_of_target,
+              suppressed: Boolean(e.suppressed),
+              unit: '割合',
+              denominator: '対象地域訪問者',
+              n_total: nTarget,
+              n_valid: nTarget,
+              n_matched: e.n ?? null,
+              n_unknown: null,
+              n_not_applicable: null,
+              n_blank: null,
+              missing_rate: null,
+              flags,
+              note: result.itinerary?.note ?? '',
+            },
+          })
+        }
+      }
+      const blob = await exportCellsCsv({
+        title: `周遊構造（${targetName}／${datasetLabel(datasetId)}）`,
+        filename: fileName,
+        mode: 'single',
+        metadata: {
+          '対象データセット': datasetLabel(datasetId),
+          '対象地域': targetName,
+          '対象回答者数': nTarget,
+        },
+        rows,
+        settings: result.settings ?? settings,
+      })
+      triggerBlobDownload(blob, fileName)
+    } catch (e: any) {
+      setError(e?.response?.data?.detail ?? '周遊CSVのダウンロードに失敗しました。')
+    }
   }
 
   const onSearchPlaces = async () => {
@@ -264,6 +447,7 @@ export default function RegionCompare({ datasets }: { datasets: IngestDataset[] 
       <h2 className="panel-title">地域比較（地域の特性と現状を見る）</h2>
       <p>{SOURCE_CREDIT}。選んだ地域を比較対象と並べ、差の大きさと
         回答者数・無回答の割合をあわせて示します。強み・弱みの判定は自動では行いません。</p>
+      <SettingsBar settings={settings} onOpenSettings={onOpenSettings} />
       {datasets.length === 0 && (
         <p className="message error">先に「データ管理」タブで調査データを取り込んでください。</p>
       )}
@@ -427,7 +611,12 @@ export default function RegionCompare({ datasets }: { datasets: IngestDataset[] 
             </>
           )}
 
-          <h3>特色ランキング（割合の差が大きい順）</h3>
+          <div className="chart-head" style={{ marginTop: 18 }}>
+            <h3 style={{ margin: 0 }}>特色ランキング（割合の差が大きい順）</h3>
+            <button type="button" className="btn-ghost" onClick={onExportRankingCsv}>
+              特色ランキング CSV ダウンロード
+            </button>
+          </div>
           <p className="meta-note">対象地域と比較対象で割合の差（pt＝ポイント）が大きい項目です。
             中央から右（緑）に伸びるほど対象地域で割合が高く、左（赤）に伸びるほど低いことを示します。
             回答者が少ない項目は順位から外しています。
@@ -489,7 +678,12 @@ export default function RegionCompare({ datasets }: { datasets: IngestDataset[] 
             </table>
           </div>
 
-          <h3>対比表（全指標）</h3>
+          <div className="chart-head" style={{ marginTop: 18 }}>
+            <h3 style={{ margin: 0 }}>対比表（全指標）</h3>
+            <button type="button" className="btn-ghost" onClick={onExportContrastCsv}>
+              対比表 CSV ダウンロード（出典・精度情報付き）
+            </button>
+          </div>
           <p className="meta-note">「比」は対象÷比較で、1.00より大きければ対象地域の値が高いことを示します。
             各行の「詳細」で分母や無回答の内訳を確認できます。</p>
           {sections.map((section) => (
@@ -525,7 +719,12 @@ export default function RegionCompare({ datasets }: { datasets: IngestDataset[] 
             </div>
           ))}
 
-          <h3>周遊（対象地域を訪れた人は、ほかにどこへ行ったか）</h3>
+          <div className="chart-head" style={{ marginTop: 18 }}>
+            <h3 style={{ margin: 0 }}>周遊（対象地域を訪れた人は、ほかにどこへ行ったか）</h3>
+            <button type="button" className="btn-ghost" onClick={onExportItineraryCsv}>
+              周遊 CSV ダウンロード
+            </button>
+          </div>
           {([
             ['あわせて訪れた訪問地', result.itinerary?.co_visited_places],
             ['あわせて訪れた都道府県', result.itinerary?.co_visited_prefectures],

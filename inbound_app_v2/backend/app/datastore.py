@@ -1,16 +1,21 @@
 from __future__ import annotations
 
+import csv
 import io
 import json
 import re
 from collections import Counter, defaultdict
+from datetime import datetime, timezone
 from pathlib import Path
 from threading import RLock
-from typing import Any, Literal, cast
+from typing import Any, Literal
 
 import polars as pl
 from fastapi import UploadFile
 
+from .aggregate.core import AggregateSettings, DEFAULT_SMALL_N_THRESHOLD
+from .export_csv import csv_safe
+from .ingest.registry import SOURCE_CREDIT
 from .metadata import MetadataBundle, load_metadata_files, load_metadata_from_objects
 from .models import (
     AttributesRequest,
@@ -24,6 +29,58 @@ from .models import (
     SpendingRequest,
     TimeSeriesRequest,
 )
+
+DRILLDOWN_MAX_LIMIT = 100
+DRILLDOWN_ALLOWED_COLS = [
+    "survey_round_label",
+    "survey_type_label",
+    "nationality_label",
+    "entry_port_label",
+    "exit_port_label",
+    "first_prefecture_name",
+    "travel_days",
+    "total_spending",
+    "satisfaction_score",
+]
+_FORBIDDEN_IDENTIFIER_EXACT = {
+    "record_id",
+    "source_file",
+    "id",
+    "sample_id",
+    "respondent_id",
+    "questionnaire_id",
+    "回答id",
+    "個票id",
+    "調査票id",
+    "サンプルid",
+    "調査票番号",
+    "整理番号",
+    "連番",
+    "通し番号",
+    "調査員番号",
+    "調査日",
+    "回答日時",
+    "面接日",
+}
+_FORBIDDEN_IDENTIFIER_RE = re.compile(
+    r"(^id$|_id$|source_file|file_?name|番号$|serial|seq|respondent|questionnaire)",
+    re.IGNORECASE,
+)
+_FREE_TEXT_RE = re.compile(
+    r"(^F[123](?:$|_(?!c$).*)|FA$|自由記述|自由回答|テキスト|free_?text|comment)",
+    re.IGNORECASE,
+)
+
+
+def _is_forbidden_identifier_col(col: str) -> bool:
+    s = str(col or "").strip()
+    low = s.lower()
+    return low in _FORBIDDEN_IDENTIFIER_EXACT or bool(_FORBIDDEN_IDENTIFIER_RE.search(s))
+
+
+def _is_free_text_col(col: str) -> bool:
+    s = str(col or "").strip()
+    return bool(_FREE_TEXT_RE.search(s))
 
 
 class DataStore:
@@ -56,6 +113,7 @@ class DataStore:
                     "file_count": 0,
                     "files": [],
                     "message": "データ未ロードです。raw 読み込みか CSV アップロードを実行してください。",
+                    "source_credit": SOURCE_CREDIT,
                 }
 
             return {
@@ -65,6 +123,7 @@ class DataStore:
                 "file_count": len(self._files),
                 "files": self._files,
                 "message": "データをロード済みです。",
+                "source_credit": SOURCE_CREDIT,
             }
 
     def load_default_raw(self) -> LoadResponse:
@@ -173,11 +232,11 @@ class DataStore:
     def analyze_flow(self, req: RouteRequest) -> dict[str, Any]:
         with self._lock:
             if self._df is None:
-                return {"nodes": [], "links": [], "records": 0}
+                return {"nodes": [], "links": [], "records": 0, "source_credit": SOURCE_CREDIT}
 
             filtered = self._apply_filters(self._df, req.filters)
             if filtered.is_empty():
-                return {"nodes": [], "links": [], "records": 0}
+                return {"nodes": [], "links": [], "records": 0, "source_credit": SOURCE_CREDIT}
 
             edge_counter: Counter[tuple[str, str]] = Counter()
             route_cols = self._route_columns
@@ -218,7 +277,7 @@ class DataStore:
 
             top_edges = edge_counter.most_common(max(req.top_n_links, 1))
             if not top_edges:
-                return {"nodes": [], "links": [], "records": filtered.height}
+                return {"nodes": [], "links": [], "records": filtered.height, "source_credit": SOURCE_CREDIT}
 
             unique_nodes = sorted(
                 {src for (src, _), _ in top_edges} | {dst for (_, dst), _ in top_edges},
@@ -243,16 +302,17 @@ class DataStore:
                 "nodes": [{"name": name} for name in unique_nodes],
                 "links": links,
                 "records": filtered.height,
+                "source_credit": SOURCE_CREDIT,
             }
 
     def analyze_spending(self, req: SpendingRequest) -> dict[str, Any]:
         with self._lock:
             if self._df is None:
-                return {"items": [], "records": 0}
+                return {"items": [], "records": 0, "source_credit": SOURCE_CREDIT}
 
             filtered = self._apply_filters(self._df, req.filters)
             if filtered.is_empty():
-                return {"items": [], "records": 0}
+                return {"items": [], "records": 0, "source_credit": SOURCE_CREDIT}
 
             group_col = {
                 "nationality": "nationality_label",
@@ -280,16 +340,17 @@ class DataStore:
             return {
                 "records": filtered.height,
                 "items": grouped.to_dicts(),
+                "source_credit": SOURCE_CREDIT,
             }
 
     def analyze_satisfaction(self, req: SatisfactionRequest) -> dict[str, Any]:
         with self._lock:
             if self._df is None:
-                return {"groups": [], "top_reasons": [], "records": 0}
+                return {"groups": [], "top_reasons": [], "records": 0, "source_credit": SOURCE_CREDIT}
 
             filtered = self._apply_filters(self._df, req.filters)
             if filtered.is_empty() or not self._satisfaction_columns:
-                return {"groups": [], "top_reasons": [], "records": filtered.height}
+                return {"groups": [], "top_reasons": [], "records": filtered.height, "source_credit": SOURCE_CREDIT}
 
             group_col = {
                 "nationality": "nationality_label",
@@ -377,16 +438,17 @@ class DataStore:
                 "groups": groups_payload,
                 "top_reasons": top_reasons,
                 "records": filtered.height,
+                "source_credit": SOURCE_CREDIT,
             }
 
     def analyze_timeseries(self, req: TimeSeriesRequest) -> dict[str, Any]:
         with self._lock:
             if self._df is None:
-                return {"items": [], "records": 0}
+                return {"items": [], "records": 0, "source_credit": SOURCE_CREDIT}
 
             filtered = self._apply_filters(self._df, req.filters)
             if filtered.is_empty():
-                return {"items": [], "records": 0}
+                return {"items": [], "records": 0, "source_credit": SOURCE_CREDIT}
 
             ts = (
                 filtered.group_by(["year", "quarter", "survey_round_label"])
@@ -414,16 +476,17 @@ class DataStore:
             return {
                 "records": filtered.height,
                 "items": ts.to_dicts(),
+                "source_credit": SOURCE_CREDIT,
             }
 
     def analyze_attributes(self, req: AttributesRequest) -> dict[str, Any]:
         with self._lock:
             if self._df is None:
-                return {"records": 0, "sex_age": [], "gender": [], "age": []}
+                return {"records": 0, "sex_age": [], "gender": [], "age": [], "source_credit": SOURCE_CREDIT}
 
             filtered = self._apply_filters(self._df, req.filters)
             if filtered.is_empty():
-                return {"records": 0, "sex_age": [], "gender": [], "age": []}
+                return {"records": 0, "sex_age": [], "gender": [], "age": [], "source_credit": SOURCE_CREDIT}
 
             if "sex_age_label" in filtered.columns:
                 sex_age_col = pl.col("sex_age_label").cast(pl.Utf8)
@@ -489,12 +552,47 @@ class DataStore:
                 "sex_age": sex_age,
                 "gender": gender,
                 "age": age,
+                "source_credit": SOURCE_CREDIT,
             }
 
-    def analyze_drilldown(self, req: DrilldownRequest) -> dict[str, Any]:
+    def analyze_drilldown(
+        self,
+        req: DrilldownRequest,
+        *,
+        small_n_threshold: int = DEFAULT_SMALL_N_THRESHOLD,
+    ) -> dict[str, Any]:
+        """個票ドリルダウン（集計の裏付け確認用・上限100件・識別子/自由記述非表示・小標本抑制）。"""
+        effective_limit = min(max(int(req.limit), 1), DRILLDOWN_MAX_LIMIT)
+        notice = (
+            "個票ドリルダウンは集計の裏付け確認用であり、個人の特定には使用できません。"
+            f"上限{DRILLDOWN_MAX_LIMIT}件、識別子（record_id・source_file等）および"
+            "自由記述列（F1・F2・F3の生テキスト）は表示しません。"
+        )
+        # 識別子列・自由記述列での絞り込みはデータロード有無に関わらず拒否する
+        if req.conditions:
+            for key in req.conditions:
+                if _is_forbidden_identifier_col(key):
+                    raise ValueError(
+                        f"識別子列（{key}）によるドリルダウン絞り込みは禁止されています"
+                    )
+                if _is_free_text_col(key):
+                    raise ValueError(
+                        f"自由記述列（{key}）によるドリルダウン絞り込みは禁止されています。"
+                        "集計結果（F1_c・F2_c構成等）で確認してください"
+                    )
+
         with self._lock:
             if self._df is None:
-                return {"rows": [], "records": 0}
+                return {
+                    "rows": [],
+                    "records": 0,
+                    "suppressed": False,
+                    "small_n_threshold": small_n_threshold,
+                    "limit": effective_limit,
+                    "message": "",
+                    "notice": notice,
+                    "source_credit": SOURCE_CREDIT,
+                }
 
             filtered = self._apply_filters(self._df, req.filters)
             if req.conditions:
@@ -502,59 +600,74 @@ class DataStore:
                     if key not in filtered.columns:
                         continue
                     if isinstance(value, list):
-                        filtered = filtered.filter(pl.col(key).cast(pl.Utf8).is_in([str(v) for v in value]))
+                        filtered = filtered.filter(
+                            pl.col(key).cast(pl.Utf8).is_in([str(v) for v in value])
+                        )
                     else:
                         filtered = filtered.filter(pl.col(key).cast(pl.Utf8) == str(value))
 
-            if filtered.is_empty():
-                return {"rows": [], "records": 0}
+            matched_count = filtered.height
+            if matched_count == 0:
+                return {
+                    "rows": [],
+                    "records": 0,
+                    "suppressed": False,
+                    "small_n_threshold": small_n_threshold,
+                    "limit": effective_limit,
+                    "message": "",
+                    "notice": notice,
+                    "source_credit": SOURCE_CREDIT,
+                }
 
+            # 小標本時は個票行を返さず「標本不足のため表示しない」旨と該当件数のみ返す（仕様書第7節）
+            if matched_count < small_n_threshold:
+                return {
+                    "rows": [],
+                    "records": matched_count,
+                    "suppressed": True,
+                    "small_n_threshold": small_n_threshold,
+                    "limit": effective_limit,
+                    "message": (
+                        f"該当件数（{matched_count}件）が小標本閾値（{small_n_threshold}件）未満のため、"
+                        "標本不足のため表示しない（該当件数のみ表示）。"
+                    ),
+                    "notice": notice,
+                    "source_credit": SOURCE_CREDIT,
+                }
+
+            # 識別子（record_id・source_file等）や自由記述（F1・F2・F3系）を除外した許可列のみ出力
             display_cols = [
-                "record_id",
-                "survey_round_label",
-                "survey_type_label",
-                "nationality_label",
-                "entry_port_label",
-                "exit_port_label",
-                "first_prefecture_name",
-                "travel_days",
-                "total_spending",
-                "satisfaction_score",
-                "source_file",
+                c for c in DRILLDOWN_ALLOWED_COLS
+                if c in filtered.columns
+                and not _is_forbidden_identifier_col(c)
+                and not _is_free_text_col(c)
             ]
-            display_cols = [c for c in display_cols if c in filtered.columns]
 
-            limited = filtered.select(display_cols).head(max(req.limit, 1))
-            rows = []
-            for row in limited.to_dicts():
-                days = row.get("travel_days")
-                try:
-                    if days is None:
-                        raise ValueError("missing travel_days")
-                    day_val = float(cast(float | int | str, days))
-                    day_text = f"{int(day_val)}日間"
-                except (TypeError, ValueError):
-                    day_text = "日数不明"
-
-                spending = row.get("total_spending")
-                try:
-                    if spending is None:
-                        raise ValueError("missing total_spending")
-                    spending_val = float(cast(float | int | str, spending))
-                    spend_text = f"{spending_val:,.0f}円"
-                except (TypeError, ValueError):
-                    spend_text = "金額不明"
-
-                place = row.get("first_prefecture_name") or "訪問先不明"
-                row["persona_story"] = f"この旅行者は{day_text}滞在し、主に{place}を訪れ、{spend_text}消費した。"
-                rows.append(row)
+            limited = filtered.select(display_cols).head(effective_limit)
+            rows = limited.to_dicts()
 
             return {
                 "rows": rows,
-                "records": filtered.height,
+                "records": matched_count,
+                "suppressed": False,
+                "small_n_threshold": small_n_threshold,
+                "limit": effective_limit,
+                "message": (
+                    f"該当{matched_count}件のうち上限{effective_limit}件を表示しています。"
+                    if matched_count > effective_limit else ""
+                ),
+                "notice": notice,
+                "source_credit": SOURCE_CREDIT,
             }
 
-    def export_csv(self, req: ExportRequest) -> tuple[str, str]:
+    def export_csv(
+        self,
+        req: ExportRequest,
+        *,
+        settings: AggregateSettings | None = None,
+    ) -> tuple[str, str]:
+        active_settings = settings or AggregateSettings()
+        suppressed_note = ""
         if req.report == "flow":
             direction_raw = str(req.params.get("direction", "entry"))
             direction: Literal["entry", "exit"] = "exit" if direction_raw == "exit" else "entry"
@@ -610,24 +723,53 @@ class DataStore:
             table = payload.get("items", [])
             file_name = "timeseries.csv"
         else:
-            limit = int(req.params.get("limit", 2000))
+            raw_limit = int(req.params.get("limit", DRILLDOWN_MAX_LIMIT))
+            limit = min(max(raw_limit, 1), DRILLDOWN_MAX_LIMIT)
             payload = self.analyze_drilldown(
                 DrilldownRequest(
                     filters=req.filters,
                     conditions=req.params.get("conditions", {}),
                     limit=limit,
-                )
+                ),
+                small_n_threshold=active_settings.small_n_threshold,
             )
             table = payload.get("rows", [])
+            if payload.get("suppressed"):
+                suppressed_note = (
+                    f"# 注記: 標本不足のため表示しない（該当件数: {payload.get('records', 0)}件、"
+                    f"小標本閾値: {active_settings.small_n_threshold}件）\n"
+                )
             file_name = "drilldown.csv"
 
-        from .ingest.registry import SOURCE_CREDIT
-        credit_line = f"# {SOURCE_CREDIT}（旧試作画面・非加重参考値）\n"
+        now_iso = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+        missing_th_str = f"{active_settings.missing_rate_threshold * 100:.1f}%"
+        meta_lines = (
+            f"# {SOURCE_CREDIT}（旧試作画面・非加重参考値）\n"
+            f"# 生成日時: {now_iso}\n"
+            f"# 小標本閾値: {active_settings.small_n_threshold}\n"
+            f"# 欠損率警告閾値: {missing_th_str}\n"
+            + suppressed_note
+        )
         if not table:
-            return file_name, credit_line
+            return file_name, meta_lines
 
-        csv_text = credit_line + pl.DataFrame(table).write_csv()
-        return file_name, csv_text
+        buf = io.StringIO()
+        buf.write(meta_lines)
+        base_cols = list(table[0].keys())
+        extra_cols = ["小標本閾値", "欠損率警告閾値", "出典"]
+        header = base_cols + [c for c in extra_cols if c not in base_cols]
+        writer = csv.writer(buf, lineterminator="\n")
+        writer.writerow([csv_safe(h) for h in header])
+        for row in table:
+            enriched = dict(row)
+            enriched["小標本閾値"] = active_settings.small_n_threshold
+            enriched["欠損率警告閾値"] = missing_th_str
+            enriched["出典"] = SOURCE_CREDIT
+            writer.writerow([
+                csv_safe("" if enriched.get(col) is None else str(enriched.get(col)))
+                for col in header
+            ])
+        return file_name, buf.getvalue()
 
     def _find_default_csv_files(self) -> list[Path]:
         files = sorted(self.default_raw_dir.glob("**/*.csv"))
