@@ -161,3 +161,31 @@ export async function fetchAggregateIndicators(datasetIds: string[], groupBy: st
   })
   return data
 }
+
+// --- Phase 3 地域定義と比較 ---
+export async function fetchRegions() {
+  const { data } = await client.get('/api/regions')
+  return data
+}
+export async function createRegion(definition: Record<string, unknown>) {
+  const { data } = await client.post('/api/regions', definition)
+  return data
+}
+export async function updateRegion(id: string, definition: Record<string, unknown>) {
+  const { data } = await client.put(`/api/regions/${encodeURIComponent(id)}`, definition)
+  return data
+}
+export async function deleteRegion(id: string) {
+  const { data } = await client.delete(`/api/regions/${encodeURIComponent(id)}`)
+  return data
+}
+export async function searchPlaces(q: string, prefectureNo?: number) {
+  const { data } = await client.get('/api/regions/places', {
+    params: { q, prefecture_no: prefectureNo }
+  })
+  return data
+}
+export async function compareRegion(body: Record<string, unknown>) {
+  const { data } = await client.post('/api/regions/compare', body)
+  return data
+}

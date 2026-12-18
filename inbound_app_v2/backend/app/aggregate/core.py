@@ -250,7 +250,9 @@ def composition(df: pl.DataFrame, value_col: str, spec: MissingSpec,
     w = _weight_series(df, weight_columns, settings)
     valid = cls["valid"]
     w_valid = float(w.filter(valid).sum())
-    codes = sorted({float(v) for v in values.filter(valid).to_list() if v is not None})
+    codes = sorted({float(v) for v in values.filter(valid).to_list() if v is not None}
+                   | {float(k) for k in (choices or {})
+                      if str(k).replace(".", "", 1).replace("-", "", 1).isdigit()})
     out = []
     for code in codes:
         mask = valid & (values == code).fill_null(False)

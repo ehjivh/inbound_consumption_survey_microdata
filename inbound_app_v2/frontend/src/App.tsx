@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type ChangeEvent } from 'react'
 import AggregateCheck from './components/AggregateCheck'
 import DataManagement from './components/DataManagement'
+import RegionCompare from './components/RegionCompare'
 import ReactECharts from 'echarts-for-react'
 import {
   downloadReport,
@@ -520,6 +521,8 @@ function App() {
       <DataManagement />
 
       <AggregateCheck />
+
+      <RegionCompare />
 
       <section className="panel">
         <h2 className="panel-title">1. データ投入</h2>
