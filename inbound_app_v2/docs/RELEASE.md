@@ -4,32 +4,26 @@
 
 - 配布するのは**ソフトウェアのみ**であり、個票データ・実集計値は一切同梱しません。
 - OSコード署名・公証は任意です（未署名配布でも無料で配布可能です）。
-- 自動更新の改ざん防止のため、**Tauri updater 署名（公開鍵・秘密鍵ペア）は必須**とします（仕様書第9.1節）。
+- 自動更新（Tauri updater署名）は現在無効である。有効化する場合は第2節の手順で鍵を設定する。
 
 ---
 
-## 1. ワークフローのリポジトリルートへの配置
+## 1. ワークフロー
 
-GitHub Actions のワークフロー本体は `.github/workflows/release.yml` に置いてあります。
-リポジトリルートでのリリース自動化を有効にする際は、レビュー・確認のうえリポジトリルート直下の `.github/workflows/release.yml` へコピー（または配置）してください。
+GitHub Actions のワークフロー本体はリポジトリルートの `.github/workflows/release.yml` に配置済みである。タグ `v*` のpushまたは手動実行（workflow_dispatch）で起動する。配置pushだけでは実行されない。
 
-```bash
-mkdir -p .github/workflows
-cp .github/workflows/release.yml .github/workflows/release.yml
-```
-
-ワークフローの対象マトリクスは次の2構成です（仕様書第9.1節 必須対象）。
+ワークフローの対象マトリクスは次の2構成である。
 
 | OS / Runner | Target Triple | 主な成果物 |
 |---|---|---|
-| `windows-latest` (x64) | `x86_64-pc-windows-msvc` | NSIS (`.exe`), MSI (`.msi`), updater `.sig` |
-| `macos-latest` (arm64) | `aarch64-apple-darwin` | DMG (`.dmg`), App bundle (`.app.tar.gz`), updater `.sig` |
+| `windows-latest` (x64) | `x86_64-pc-windows-msvc` | NSIS (`.exe`), MSI (`.msi`) |
+| `macos-latest` (arm64) | `aarch64-apple-darwin` | DMG (`.dmg`), App bundle (`.app.tar.gz`) |
 
-※ `includeUpdaterJson: true` により、署名付き自動更新マニフェスト `latest.json` がリリースに自動添付されます。
+※ 自動更新は現在無効であり、`tauri.conf.json` の `createUpdaterArtifacts` とワークフローの `includeUpdaterJson` はいずれも `false` である。
 
 ---
 
-## 2. Tauri updater 署名鍵の生成と保管方法
+## 2. 自動更新を有効化する場合の署名鍵設定
 
 > **厳守**: **秘密鍵（`.key` ファイルの内容）およびパスワードは、絶対にリポジトリへコミット・プッシュしないでください。** 誤ってコミットした場合は直ちに鍵を失効・再生成してください。
 
@@ -65,7 +59,9 @@ cargo tauri signer generate -w ~/.tauri/inbound-microdata.key
 }
 ```
 
-### 2.3 秘密鍵とパスワードの GitHub Secrets 登録
+### 2.3 秘密鍵とパスワードの GitHub Secrets 登録と有効化
+
+鍵を設定したうえで、`tauri.conf.json` の `createUpdaterArtifacts` とワークフローの `includeUpdaterJson` を `true` へ戻す。
 
 GitHub リポジトリの **Settings → Secrets and variables → Actions → New repository secret** で、次の2つを登録します。
 
@@ -95,7 +91,7 @@ GitHub リポジトリの **Settings → Secrets and variables → Actions → N
    ```
 4. **ドラフトリリースの確認と公開**:
    - Actions 完了後、GitHub Releases に **Draft（下書き）** が作成されます。
-   - Windows（NSIS `.exe` / MSI `.msi`）・macOS（`.dmg` / `.app.tar.gz`）・`.sig`・`latest.json` がそろっていることを確認し、実機スモークテスト（起動・データ取り込み・分析・CSV出力・終了時のサイドカー停止）を行ったうえで **Publish release** を押します。
+   - Windows（NSIS `.exe` / MSI `.msi`）・macOS（`.dmg` / `.app.tar.gz`）がそろっていることを確認し、実機スモークテスト（起動・データ取り込み・分析・CSV出力・終了時のサイドカー停止）を行ったうえで **Publish release** を押します。
 
 ---
 
@@ -130,7 +126,7 @@ npx @tauri-apps/cli build
 
 ## 5. OSコード署名・公証について（任意）
 
-本アプリは無料配布を前提とし、OSコード署名・macOS公証を必須としません（仕様書第9.1節）。
+本アプリは無料配布を前提とし、OSコード署名・macOS公証を必須としない。
 将来、配布対象を広げ OS 警告を消す必要が生じた場合のみ、以下を追加設定できます。
 
 - **macOS 公証**: Apple Developer Program 加入後、`APPLE_CERTIFICATE`・`APPLE_CERTIFICATE_PASSWORD`・`APPLE_SIGNING_IDENTITY`・`APPLE_ID`・`APPLE_PASSWORD`・`APPLE_TEAM_ID` を GitHub Secrets に追加。
