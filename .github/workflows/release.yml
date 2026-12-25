@@ -90,5 +90,5 @@ jobs:
             - 詳しい手順・データ保存先・更新方法は `inbound_app_v2/README.md` を参照してください。
           releaseDraft: true
           prerelease: false
-          includeUpdaterJson: true
+          includeUpdaterJson: false
           args: ${{ matrix.tauri_args }}
