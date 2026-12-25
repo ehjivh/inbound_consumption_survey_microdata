@@ -16,11 +16,15 @@ from collections import defaultdict
 import polars as pl
 
 from ..aggregate.core import AggregateSettings, not_calculable
+from ..aggregate.harmonize import (analyze_axis_alignment,
+                                   apply_nationality_harmonization,
+                                   harmonize_nationality_frames,
+                                   resolve_period_filters)
 from ..aggregate.indicators import (PREFECTURE_NAMES, DatasetContext,
                                     compute_indicators)
 from ..aggregate.service import _needed_columns
 from ..ingest.registry import SOURCE_CREDIT, DatasetRegistry
-from ..people.segments import PeopleError, _clean_choices, segment_mask
+from ..people.segments import PeopleError, segment_mask
 from ..regions.definitions import is_single_prefecture_definition
 from ..regions.membership import region_columns, region_mask
 
@@ -262,78 +266,19 @@ def _is_consecutive(prev_y: int, prev_q: int, cur_y: int, cur_q: int) -> bool:
 def _detect_axis_changes(period_schemas: list[tuple[str, str, DatasetContext]],
                          axis: str) -> dict:
     """複数期間で軸の選択肢区分が一致しているかを検査し、共通区分と除外項目を返す。"""
-    per_period: list[tuple[str, str, dict[str, str]]] = []
-    agg_map = CATEGORY_AGGREGATION_MAPS.get(axis, {})
-    for ds_id, label, ctx in period_schemas:
-        col = ctx.resolve_alias(axis)
-        if not col:
-            per_period.append((ds_id, label, {}))
-            continue
-        cleaned = _clean_choices(ctx, col)
-        choice_map: dict[str, str] = {}
-        for item in cleaned:
-            mapped_code = agg_map.get(item["code"], item["code"])
-            choice_map.setdefault(mapped_code, item["label"])
-        per_period.append((ds_id, label, choice_map))
+    return analyze_axis_alignment(
+        period_schemas,
+        axis,
+        axis_label=COMPOSITION_AXIS_LABELS.get(axis, axis),
+        agg_map=CATEGORY_AGGREGATION_MAPS.get(axis, {}),
+    )
 
-    non_empty = [m for _, _, m in per_period if m]
-    if not non_empty:
-        return {
-            "common_codes": None,
-            "excluded_categories": [],
-            "label_changes": [],
-            "notes": [],
-        }
 
-    common = set(non_empty[0].keys())
-    for m in non_empty[1:]:
-        common &= set(m.keys())
-    all_codes: set[str] = set()
-    for _, _, m in per_period:
-        all_codes |= set(m.keys())
-
-    excluded: list[dict] = []
-    for code in sorted(all_codes - common, key=lambda c: (0, float(c), c) if c.lstrip("-").replace(".", "", 1).isdigit() else (1, 0.0, c)):
-        present_in = [lbl for _, lbl, m in per_period if code in m]
-        missing_in = [lbl for _, lbl, m in per_period if code not in m]
-        sample_label = next((m[code] for _, _, m in per_period if code in m), code)
-        excluded.append({
-            "code": code,
-            "label": sample_label,
-            "present_in": present_in,
-            "missing_in": missing_in,
-            "reason": "全期に共通する区分ではないため連続系列から除外",
-        })
-
-    label_changes: list[dict] = []
-    for code in sorted(common, key=lambda c: (0, float(c), c) if c.lstrip("-").replace(".", "", 1).isdigit() else (1, 0.0, c)):
-        labels_by_period = {lbl: m[code] for _, lbl, m in per_period if code in m}
-        if len(set(labels_by_period.values())) > 1:
-            label_changes.append({
-                "code": code,
-                "labels_by_period": labels_by_period,
-            })
-
-    notes: list[str] = []
-    axis_label = COMPOSITION_AXIS_LABELS.get(axis, axis)
-    if excluded:
-        names = "・".join(f"{e['label']}({e['code']})" for e in excluded[:10])
-        suffix = " ほか" if len(excluded) > 10 else ""
-        notes.append(
-            f"「{axis_label}」で期によって選択肢区分が異なるため、"
-            f"全期に共通しない{len(excluded)}項目（{names}{suffix}）を系列から除外した。"
-        )
-    if label_changes:
-        notes.append(
-            f"「{axis_label}」でコードは同一だが期によって名称表記が異なる区分が"
-            f"{len(label_changes)}件ある。"
-        )
-    return {
-        "common_codes": common,
-        "excluded_categories": excluded,
-        "label_changes": label_changes,
-        "notes": notes,
-    }
+def _code_sort_key(code: str) -> tuple[int, float, str]:
+    try:
+        return (0, float(code), code)
+    except (TypeError, ValueError):
+        return (1, 0.0, str(code))
 
 
 def _build_composition_series(
@@ -342,10 +287,17 @@ def _build_composition_series(
     axis: str,
     settings: AggregateSettings,
 ) -> dict:
-    """属性構成比の期別推移（共通区分のみ。区分変更があれば除外項目と注記を返す）。"""
+    """属性構成比の期別推移（共通区分のみ。国籍・地域はラベル対応付け）。"""
     comp_key = f"composition_{axis}"
     change_info = _detect_axis_changes(period_schemas, axis)
+    match_by: str = change_info.get("match_by", "code")
     common_codes: set[str] | None = change_info["common_codes"]
+    common_labels: set[str] | None = change_info.get("common_labels")
+    canonical_codes: dict[str, str] = change_info.get("canonical_codes") or {}
+    code_changes: list[dict] = change_info.get("code_changes") or []
+    scope_changed_labels: list[str] = change_info.get("scope_changed_labels") or []
+    code_changes_by_label = {cc["label"]: cc for cc in code_changes}
+    scope_changed_set = set(scope_changed_labels)
 
     # 各期の構成比アイテムを集める
     item_maps: list[dict[str, dict]] = []
@@ -358,7 +310,14 @@ def _build_composition_series(
             item_maps.append({})
             continue
         any_calculable = True
-        item_maps.append({item["code"]: item for item in comp.get("items") or []})
+        if match_by == "label":
+            by_label: dict[str, dict] = {}
+            for item in comp.get("items") or []:
+                lbl = str(item.get("label", "")).strip()
+                by_label[lbl] = item
+            item_maps.append(by_label)
+        else:
+            item_maps.append({item["code"]: item for item in comp.get("items") or []})
 
     if not any_calculable:
         return {
@@ -369,23 +328,10 @@ def _build_composition_series(
             "categories": [],
             "excluded_categories": change_info["excluded_categories"],
             "label_changes": change_info["label_changes"],
+            "code_changes": code_changes,
+            "scope_changed_labels": scope_changed_labels,
             "notes": change_info["notes"],
         }
-
-    # 全期に現れるコードの決定
-    observed_union: set[str] = set()
-    for m in item_maps:
-        observed_union |= set(m.keys())
-    if common_codes is not None:
-        target_codes = sorted(
-            common_codes & observed_union,
-            key=lambda c: (0, float(c), c) if c.lstrip("-").replace(".", "", 1).isdigit() else (1, 0.0, c),
-        )
-    else:
-        target_codes = sorted(
-            observed_union,
-            key=lambda c: (0, float(c), c) if c.lstrip("-").replace(".", "", 1).isdigit() else (1, 0.0, c),
-        )
 
     period_by_yq = {
         (rec["year"], rec["quarter"]): (idx, rec)
@@ -393,16 +339,43 @@ def _build_composition_series(
     }
 
     categories: list[dict] = []
-    for code in target_codes:
-        label = next((m[code]["label"] for m in reversed(item_maps) if code in m), code)
+    if match_by == "label":
+        observed_labels: set[str] = set()
+        for m in item_maps:
+            observed_labels |= set(m.keys())
+        target_labels = (
+            common_labels & observed_labels
+            if common_labels is not None else observed_labels
+        )
+        ordered_keys = sorted(
+            target_labels,
+            key=lambda lbl: _code_sort_key(canonical_codes.get(lbl, lbl)),
+        )
+    else:
+        observed_union: set[str] = set()
+        for m in item_maps:
+            observed_union |= set(m.keys())
+        target_codes = (
+            common_codes & observed_union
+            if common_codes is not None else observed_union
+        )
+        ordered_keys = sorted(target_codes, key=_code_sort_key)
+
+    for key in ordered_keys:
+        if match_by == "label":
+            label = key
+            code = canonical_codes.get(label, next((m[label]["code"] for m in reversed(item_maps) if label in m), label))
+        else:
+            code = key
+            label = next((m[code]["label"] for m in reversed(item_maps) if code in m), code)
         points = []
         for idx, rec in enumerate(period_records):
-            cell = item_maps[idx][code]["cell"] if code in item_maps[idx] else not_calculable("該当期に区分がない", "割合").to_dict()
+            cell = item_maps[idx][key]["cell"] if key in item_maps[idx] else not_calculable("該当期に区分がない", "割合").to_dict()
             # YoY
             prev_yoy_entry = period_by_yq.get((rec["year"] - 1, rec["quarter"]))
             if prev_yoy_entry is not None:
                 p_idx, p_rec = prev_yoy_entry
-                p_cell = item_maps[p_idx][code]["cell"] if code in item_maps[p_idx] else None
+                p_cell = item_maps[p_idx][key]["cell"] if key in item_maps[p_idx] else None
                 yoy = _compute_change(
                     cell, p_cell, p_rec["dataset_id"], p_rec["period_label"], settings,
                     missing_reason=f"前年同期（{rec['year'] - 1}年Q{rec['quarter']}）のデータがないため算出不能",
@@ -415,7 +388,7 @@ def _build_composition_series(
             # QoQ
             if idx > 0:
                 p_rec = period_records[idx - 1]
-                p_cell = item_maps[idx - 1][code]["cell"] if code in item_maps[idx - 1] else None
+                p_cell = item_maps[idx - 1][key]["cell"] if key in item_maps[idx - 1] else None
                 consec = _is_consecutive(p_rec["year"], p_rec["quarter"], rec["year"], rec["quarter"])
                 qoq = _compute_change(
                     cell, p_cell, p_rec["dataset_id"], p_rec["period_label"], settings,
@@ -437,7 +410,14 @@ def _build_composition_series(
                 "yoy": yoy,
                 "qoq": qoq,
             })
-        categories.append({"code": code, "label": label, "points": points})
+        cat_entry: dict = {"code": code, "label": label, "points": points}
+        if match_by == "label":
+            if label in code_changes_by_label:
+                cat_entry["codes_by_period"] = code_changes_by_label[label]["codes_by_period"]
+            if label in scope_changed_set:
+                cat_entry["scope_changed"] = True
+                cat_entry["note"] = "ラベルは同一だが区分変更により含まれる国・地域の範囲が期によって異なる"
+        categories.append(cat_entry)
 
     return {
         "axis": axis,
@@ -447,6 +427,8 @@ def _build_composition_series(
         "categories": categories,
         "excluded_categories": change_info["excluded_categories"],
         "label_changes": change_info["label_changes"],
+        "code_changes": code_changes,
+        "scope_changed_labels": scope_changed_labels,
         "notes": change_info["notes"],
     }
 
@@ -508,23 +490,36 @@ def analyze_timeseries(
         if m not in METRIC_INFO:
             raise TimeSeriesError(f"未定義の指標キー: {m}")
 
-    # 各期のデータ読み込み・フィルタ適用・指標算出
+    # 先に全期のスキーマを読み込み、フィルタ条件をラベル基準で解決する
+    # （コード値指定時の基準スキーマは呼び出し元の先頭 dataset_ids[0]）
     period_records: list[dict] = []
     period_schemas: list[tuple[str, str, DatasetContext]] = []
-    frames_by_year: dict[int, list[tuple[int, str, pl.DataFrame, set[str]]]] = defaultdict(list)
+    frames_by_year: dict[int, list[tuple[int, str, str, DatasetContext, pl.DataFrame, set[str]]]] = defaultdict(list)
     imputation_notes: list[str] = []
-    latest_ctx: DatasetContext | None = None
     segment_label = "全体"
 
+    schemas_by_id: dict[str, dict] = {}
+    ctxs_by_id: dict[str, DatasetContext] = {}
     for entry in entries:
+        ds_id = entry["dataset_id"]
+        schema = registry.load_schema(ds_id)
+        schemas_by_id[ds_id] = schema
+        ctxs_by_id[ds_id] = DatasetContext(survey, schema)
+    ref_ctx = ctxs_by_id.get(dataset_ids[0]) or ctxs_by_id[entries[0]["dataset_id"]]
+
+    ordered_ctxs = [ctxs_by_id[e["dataset_id"]] for e in entries]
+    ordered_labels = [_period_label(e["identity"]) for e in entries]
+    per_seg, per_empty, lbl_overrides, filter_notes = resolve_period_filters(
+        ordered_ctxs, segment, period_labels=ordered_labels, ref_ctx=ref_ctx)
+
+    for idx, entry in enumerate(entries):
         ds_id = entry["dataset_id"]
         ident = entry["identity"]
         year = int(ident["year"])
         quarter = int(ident["quarter"])
-        p_label = _period_label(ident)
-        schema = registry.load_schema(ds_id)
-        ctx = DatasetContext(survey, schema)
-        latest_ctx = ctx
+        p_label = ordered_labels[idx]
+        schema = schemas_by_id[ds_id]
+        ctx = ctxs_by_id[ds_id]
         period_schemas.append((ds_id, p_label, ctx))
         if schema.get("imputation_note"):
             imputation_notes.append(
@@ -533,8 +528,10 @@ def analyze_timeseries(
 
         lf = registry.scan_dataset(ds_id)
         all_columns = lf.collect_schema().names()
+        ds_segment = per_seg[idx]
+        ds_empty = per_empty[idx]
         resolved_filters = {
-            ctx.resolve_alias(k) or k: v for k, v in (segment or {}).items()
+            ctx.resolve_alias(k) or k: v for k, v in ds_segment.items()
         }
         needed = set(_needed_columns(ctx, all_columns, effective_pref, "none", resolved_filters))
         if region:
@@ -546,10 +543,15 @@ def analyze_timeseries(
             df = df.filter(rmask)
         if segment:
             try:
-                smask, _, seg_lbl = segment_mask(df, ctx, segment)
+                smask, _, seg_lbl = segment_mask(
+                    df, ctx, ds_segment,
+                    forced_empty_axes=ds_empty,
+                    value_label_overrides=lbl_overrides,
+                )
             except PeopleError as exc:
                 raise TimeSeriesError(str(exc)) from exc
-            segment_label = seg_lbl
+            if idx == 0:
+                segment_label = seg_lbl
             df = df.filter(smask)
         indicators = compute_indicators(ctx, df, settings, effective_pref)
         period_records.append({
@@ -562,9 +564,7 @@ def analyze_timeseries(
             "rows_filtered": df.height,
             "indicators": indicators,
         })
-        frames_by_year[year].append((quarter, p_label, df, set(all_columns)))
-
-    assert latest_ctx is not None
+        frames_by_year[year].append((quarter, ds_id, p_label, ctx, df, set(all_columns)))
 
     # 区分変更の検知（フィルタ軸に指定された軸についても検査）
     category_change_notes: list[str] = []
@@ -572,6 +572,7 @@ def analyze_timeseries(
         if segment and segment.get(axis):
             info = _detect_axis_changes(period_schemas, axis)
             category_change_notes.extend(info["notes"])
+    category_change_notes.extend(filter_notes)
 
     # 指標ごとの四半期推移・前年同期比・直前期比・欠損率推移
     period_by_yq = {
@@ -683,7 +684,7 @@ def analyze_timeseries(
 
     for year in sorted(frames_by_year.keys()):
         q_entries = sorted(frames_by_year[year], key=lambda t: t[0])
-        quarters_present = [q for q, _, _, _ in q_entries]
+        quarters_present = [q for q, _, _, _, _, _ in q_entries]
         is_complete = quarters_present == [1, 2, 3, 4]
         if not is_complete:
             missing_q = [q for q in (1, 2, 3, 4) if q not in quarters_present]
@@ -696,7 +697,7 @@ def analyze_timeseries(
                 "is_complete_year": False,
                 "quarters_present": quarters_present,
                 "missing_quarters": missing_q,
-                "rows_total": sum(df.height for _, _, df, _ in q_entries),
+                "rows_total": sum(df.height for _, _, _, _, df, _ in q_entries),
                 "metrics": None,
                 "yoy": None,
                 "column_diffs": [],
@@ -709,7 +710,7 @@ def analyze_timeseries(
             continue
 
         # 4四半期そろい → 行の結合で暦年値を算出。列差分を検出して明示（仕様書第1.3節）
-        col_sets = [cols for _, _, _, cols in q_entries]
+        col_sets = [cols for _, _, _, _, _, cols in q_entries]
         common_cols = set.intersection(*col_sets)
         union_cols = set.union(*col_sets)
         diff_cols = sorted(union_cols - common_cols)
@@ -718,8 +719,15 @@ def analyze_timeseries(
                 f"{year}年暦年結合時に四半期間で列差分を{len(diff_cols)}件検出した"
                 f"（例: {'・'.join(diff_cols[:5])}{' ほか' if len(diff_cols) > 5 else ''}）。"
             )
-        combined = pl.concat([df for _, _, df, _ in q_entries], how="diagonal_relaxed")
-        year_ind = compute_indicators(latest_ctx, combined, settings, effective_pref)
+        # 暦年結合では全年通算の最新期ではなく、その年のコンテキストを使用する
+        h_frames, year_ctx, year_h_info = harmonize_nationality_frames(
+            [(ds_id, p_label, q_ctx, q_df) for _, ds_id, p_label, q_ctx, q_df, _ in q_entries]
+        )
+        combined = pl.concat(h_frames, how="diagonal_relaxed")
+        year_ind = compute_indicators(year_ctx, combined, settings, effective_pref)
+        apply_nationality_harmonization(year_ind, year_h_info)
+        if year_h_info:
+            category_change_notes.extend(year_h_info.get("notes") or [])
         extracted = {
             m_key: _extract_metric_cell(year_ind, m_key, survey)
             for m_key in requested_metrics
@@ -761,6 +769,7 @@ def analyze_timeseries(
         composition_series = _build_composition_series(
             period_records, period_schemas, composition_axis, settings)
         category_change_notes.extend(composition_series.get("notes") or [])
+    category_change_notes = list(dict.fromkeys(category_change_notes))
 
     yoy_note = (
         "" if has_any_yoy_pair else

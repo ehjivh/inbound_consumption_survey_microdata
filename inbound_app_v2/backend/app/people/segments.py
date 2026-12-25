@@ -15,10 +15,14 @@ import polars as pl
 
 from ..aggregate.core import (AggregateSettings, Cell, not_calculable,
                               purchase_cells, weighted_share, weighted_total)
+from ..aggregate.harmonize import (apply_nationality_harmonization,
+                                   harmonize_nationality_frames,
+                                   resolve_period_filters,
+                                   resolve_single_axis_values)
 from ..aggregate.indicators import (A1_ENTERTAINMENT_ITEMS, A1_SHOPPING_ITEMS,
-                                    ALIASES, NATIONALITY_COL, PREFECTURE_NAMES,
-                                    SEGMENT_AXES, DatasetContext,
-                                    compute_indicators)
+                                    ALIAS_CANDIDATES, ALIASES, NATIONALITY_COL,
+                                    PREFECTURE_NAMES, SEGMENT_AXES,
+                                    DatasetContext, compute_indicators)
 from ..aggregate.service import _needed_columns
 from ..ingest.registry import SOURCE_CREDIT, DatasetRegistry
 from ..regions.compare import METRIC_LABELS, METRIC_ORDER, contrast_rows
@@ -77,15 +81,21 @@ def axis_catalog(registry: DatasetRegistry,
 
     axes: list[dict] = []
     for key, label, primary in SEGMENT_AXES:
-        col = ctx.resolve_alias(key) if ctx else ALIASES.get(key, {}).get(resolved_survey)
+        col = ctx.resolve_alias(key, available_cols) if ctx else ALIASES.get(key, {}).get(resolved_survey)
         if col is None:
+            candidates = ALIAS_CANDIDATES.get(key, {}).get(resolved_survey) if ctx else None
+            reason = (
+                f"データセット {dataset_id} に「{label}」に対応する列（{' / '.join(candidates)}）が存在しない"
+                if candidates else
+                f"{resolved_survey}には「{label}」に対応する設問がない"
+            )
             axes.append({
                 "key": key,
                 "label": label,
                 "primary": primary,
                 "variable": None,
                 "available": False,
-                "unavailable_reason": f"{resolved_survey}には「{label}」に対応する設問がない",
+                "unavailable_reason": reason,
                 "choices": [],
             })
             continue
@@ -142,17 +152,17 @@ def _needed_people_columns(ctx: DatasetContext, all_columns: list[str],
     return [c for c in sorted(cols) if c in all_columns]
 
 
-def _load_datasets(registry: DatasetRegistry, dataset_ids: list[str],
-                   prefecture_no: int | None,
-                   segments: list[dict[str, list]]) -> tuple[
-                       pl.DataFrame, DatasetContext, str, list[dict], list[str]]:
+def _load_dataset_items(registry: DatasetRegistry, dataset_ids: list[str],
+                        prefecture_no: int | None,
+                        segments: list[dict[str, list]]) -> tuple[
+                            list[tuple[str, str, DatasetContext, pl.DataFrame]],
+                            str, list[dict], list[str]]:
     if not dataset_ids:
         raise PeopleError("dataset_ids が空である")
     if prefecture_no is not None and not 1 <= prefecture_no <= 47:
         raise PeopleError("prefecture_no は1〜47で指定すること")
 
-    frames: list[pl.DataFrame] = []
-    ctx: DatasetContext | None = None
+    items: list[tuple[str, str, DatasetContext, pl.DataFrame]] = []
     survey: str | None = None
     meta: list[dict] = []
     imputation_notes: list[str] = []
@@ -176,26 +186,61 @@ def _load_datasets(registry: DatasetRegistry, dataset_ids: list[str],
         all_columns = lf.collect_schema().names()
         needed = _needed_people_columns(ctx, all_columns, prefecture_no, segments)
         df = lf.select(needed).collect()
-        frames.append(df)
+        p_label = str(entry["identity"].get("period_label") or dataset_id)
+        items.append((dataset_id, p_label, ctx, df))
         meta.append({
             "dataset_id": dataset_id,
             "survey": ds_survey,
             "identity": entry["identity"],
             "rows_total": df.height,
         })
-    assert ctx is not None and survey is not None
+    assert survey is not None
+    return items, survey, meta, imputation_notes
+
+
+def _load_datasets(registry: DatasetRegistry, dataset_ids: list[str],
+                   prefecture_no: int | None,
+                   segments: list[dict[str, list]]) -> tuple[
+                       pl.DataFrame, DatasetContext, str, list[dict], list[str]]:
+    items, survey, meta, imputation_notes = _load_dataset_items(
+        registry, dataset_ids, prefecture_no, segments)
+    frames, ctx, _ = harmonize_nationality_frames(items)
     df = pl.concat(frames, how="diagonal_relaxed") if len(frames) > 1 else frames[0]
     return df, ctx, survey, meta, imputation_notes
 
 
-def segment_mask(df: pl.DataFrame, ctx: DatasetContext,
-                 segment: dict[str, list] | None) -> tuple[pl.Series, list[dict], str]:
+def segment_mask(
+    df: pl.DataFrame,
+    ctx: DatasetContext,
+    segment: dict[str, list] | None,
+    *,
+    forced_empty_axes: set[str] | None = None,
+    value_label_overrides: dict[str, list[str]] | None = None,
+) -> tuple[pl.Series, list[dict], str]:
     """複数軸の辞書（軸→値リスト）から該当マスク・適用条件一覧・自動ラベルを返す。"""
     mask = pl.Series([True] * df.height, dtype=pl.Boolean)
     applied: list[dict] = []
     label_parts: list[str] = []
+    forced_empty = forced_empty_axes or set()
+    overrides = value_label_overrides or {}
+
+    for axis in forced_empty:
+        col = ctx.resolve_alias(axis)
+        axis_label = AXIS_LABELS.get(axis, ctx.label(col) if col else axis)
+        val_labels = list(overrides.get(axis) or [])
+        mask = pl.Series([False] * df.height, dtype=pl.Boolean)
+        applied.append({
+            "axis": axis,
+            "axis_label": axis_label,
+            "variable": col,
+            "values": [],
+            "value_labels": val_labels,
+        })
+        if val_labels:
+            label_parts.append(f"{axis_label}: {'・'.join(val_labels)}")
+
     for axis, raw_values in (segment or {}).items():
-        if not raw_values:
+        if axis in forced_empty or not raw_values:
             continue
         col = ctx.resolve_alias(axis)
         if col is None:
@@ -204,25 +249,30 @@ def segment_mask(df: pl.DataFrame, ctx: DatasetContext,
                 f"（{axis}）に対応する変数がない")
         if col not in df.columns:
             raise PeopleError(f"セグメント変数列 {col} がデータセットに存在しない")
-        series = df[col]
-        if series.dtype == pl.Null:
+        resolved_values, is_empty, single_labels = resolve_single_axis_values(
+            ctx, axis, raw_values)
+        if is_empty:
             axis_mask = pl.Series([False] * df.height, dtype=pl.Boolean)
-        elif series.dtype == pl.Utf8:
-            str_vals = [str(v) for v in raw_values]
-            axis_mask = series.str.strip_chars().is_in(str_vals)
         else:
-            try:
-                num_vals = [float(v) for v in raw_values]
-            except (TypeError, ValueError) as exc:
-                raise PeopleError(
-                    f"軸「{AXIS_LABELS.get(axis, axis)}」の指定値が数値列と一致しない: {raw_values}"
-                ) from exc
-            numeric = series.cast(pl.Float64, strict=False)
-            axis_mask = numeric.is_in(num_vals)
+            series = df[col]
+            if series.dtype == pl.Null:
+                axis_mask = pl.Series([False] * df.height, dtype=pl.Boolean)
+            elif series.dtype == pl.Utf8:
+                str_vals = [str(v) for v in resolved_values]
+                axis_mask = series.str.strip_chars().is_in(str_vals)
+            else:
+                try:
+                    num_vals = [float(v) for v in resolved_values]
+                except (TypeError, ValueError) as exc:
+                    raise PeopleError(
+                        f"軸「{AXIS_LABELS.get(axis, axis)}」の指定値が数値列と一致しない: {raw_values}"
+                    ) from exc
+                numeric = series.cast(pl.Float64, strict=False)
+                axis_mask = numeric.is_in(num_vals)
         mask = mask & axis_mask.fill_null(False)
         choices = ctx.choices(col)
-        str_codes = [str(v) for v in raw_values]
-        val_labels = [choices.get(c, c) for c in str_codes]
+        str_codes = [str(v) for v in resolved_values]
+        val_labels = list(overrides.get(axis) or single_labels or [choices.get(c, c) for c in str_codes])
         axis_label = AXIS_LABELS.get(axis, ctx.label(col))
         applied.append({
             "axis": axis,
@@ -459,16 +509,43 @@ def analyze_person(registry: DatasetRegistry, dataset_ids: list[str],
                    settings: AggregateSettings | None = None) -> dict:
     """単一セグメントの人ベース分析結果を返す。"""
     settings = settings or AggregateSettings()
-    df, ctx, survey, meta, imputation_notes = _load_datasets(
+    items, survey, meta, imputation_notes = _load_dataset_items(
         registry, dataset_ids, prefecture_no, [segment or {}])
-    mask, applied, auto_label = segment_mask(df, ctx, segment)
+    period_ctxs = [it[2] for it in items]
+    period_labels = [it[1] for it in items]
+    per_seg, per_empty, lbl_overrides, filter_notes = resolve_period_filters(
+        period_ctxs, segment, period_labels=period_labels, ref_ctx=period_ctxs[0])
+
+    masks: list[pl.Series] = []
+    applied: list[dict] = []
+    auto_label = "全体"
+    for idx, (_, _, p_ctx, p_df) in enumerate(items):
+        m, app, al = segment_mask(
+            p_df, p_ctx, per_seg[idx],
+            forced_empty_axes=per_empty[idx],
+            value_label_overrides=lbl_overrides,
+        )
+        masks.append(m)
+        if idx == 0:
+            applied, auto_label = app, al
+
+    frames, ctx, harmonize_info = harmonize_nationality_frames(items)
+    df = pl.concat(frames, how="diagonal_relaxed") if len(frames) > 1 else frames[0]
+    mask = pl.concat(masks) if len(masks) > 1 else masks[0]
     seg_label = (label or "").strip() or auto_label
     seg_df = df.filter(mask)
 
     indicators = compute_indicators(ctx, seg_df, settings, prefecture_no)
+    apply_nationality_harmonization(indicators, harmonize_info)
     shopping = _compute_shopping_items(ctx, seg_df, settings)
     entertainment = _compute_entertainment_items(ctx, seg_df, settings)
     destinations = _compute_destination_ranking(ctx, seg_df, settings)
+
+    notes = _survey_notes(survey, prefecture_no, imputation_notes)
+    if harmonize_info:
+        notes.extend(harmonize_info.get("notes") or [])
+    notes.extend(filter_notes)
+    notes = list(dict.fromkeys(notes))
 
     return {
         "source_credit": SOURCE_CREDIT,
@@ -493,7 +570,7 @@ def analyze_person(registry: DatasetRegistry, dataset_ids: list[str],
         "destination_ranking": destinations,
         "satisfaction": indicators.get("satisfaction"),
         "revisit_intention": indicators.get("revisit_intention"),
-        "notes": _survey_notes(survey, prefecture_no, imputation_notes),
+        "notes": notes,
     }
 
 
@@ -629,10 +706,42 @@ def compare_people(registry: DatasetRegistry, dataset_ids: list[str],
                    settings: AggregateSettings | None = None) -> dict:
     """2つのセグメントを比較し、主要指標・品目内訳・訪問先の対比表を返す。"""
     settings = settings or AggregateSettings()
-    df, ctx, survey, meta, imputation_notes = _load_datasets(
+    items, survey, meta, imputation_notes = _load_dataset_items(
         registry, dataset_ids, prefecture_no, [segment_a or {}, segment_b or {}])
-    mask_a, applied_a, auto_a = segment_mask(df, ctx, segment_a)
-    mask_b, applied_b, auto_b = segment_mask(df, ctx, segment_b)
+    period_ctxs = [it[2] for it in items]
+    period_labels = [it[1] for it in items]
+    per_seg_a, per_empty_a, overrides_a, notes_a = resolve_period_filters(
+        period_ctxs, segment_a, period_labels=period_labels, ref_ctx=period_ctxs[0])
+    per_seg_b, per_empty_b, overrides_b, notes_b = resolve_period_filters(
+        period_ctxs, segment_b, period_labels=period_labels, ref_ctx=period_ctxs[0])
+
+    masks_a: list[pl.Series] = []
+    masks_b: list[pl.Series] = []
+    applied_a: list[dict] = []
+    applied_b: list[dict] = []
+    auto_a = "全体"
+    auto_b = "全体"
+    for idx, (_, _, p_ctx, p_df) in enumerate(items):
+        ma, aa, la = segment_mask(
+            p_df, p_ctx, per_seg_a[idx],
+            forced_empty_axes=per_empty_a[idx],
+            value_label_overrides=overrides_a,
+        )
+        mb, ab, lb = segment_mask(
+            p_df, p_ctx, per_seg_b[idx],
+            forced_empty_axes=per_empty_b[idx],
+            value_label_overrides=overrides_b,
+        )
+        masks_a.append(ma)
+        masks_b.append(mb)
+        if idx == 0:
+            applied_a, auto_a = aa, la
+            applied_b, auto_b = ab, lb
+
+    frames, ctx, harmonize_info = harmonize_nationality_frames(items)
+    df = pl.concat(frames, how="diagonal_relaxed") if len(frames) > 1 else frames[0]
+    mask_a = pl.concat(masks_a) if len(masks_a) > 1 else masks_a[0]
+    mask_b = pl.concat(masks_b) if len(masks_b) > 1 else masks_b[0]
     name_a = (label_a or "").strip() or auto_a
     name_b = (label_b or "").strip() or auto_b
     df_a = df.filter(mask_a)
@@ -641,6 +750,8 @@ def compare_people(registry: DatasetRegistry, dataset_ids: list[str],
 
     ind_a = compute_indicators(ctx, df_a, settings, prefecture_no)
     ind_b = compute_indicators(ctx, df_b, settings, prefecture_no)
+    apply_nationality_harmonization(ind_a, harmonize_info)
+    apply_nationality_harmonization(ind_b, harmonize_info)
     rows, ranking = contrast_rows(ind_a, ind_b, settings)
 
     shop_a = _compute_shopping_items(ctx, df_a, settings)
@@ -651,11 +762,16 @@ def compare_people(registry: DatasetRegistry, dataset_ids: list[str],
     dest_b = _compute_destination_ranking(ctx, df_b, settings)
 
     notes = _survey_notes(survey, prefecture_no, imputation_notes)
+    if harmonize_info:
+        notes.extend(harmonize_info.get("notes") or [])
+    notes.extend(notes_a)
+    notes.extend(notes_b)
     if overlap_n > 0:
         notes.append(
             f"対象セグメントと比較セグメントに重複する回答者が{overlap_n}人含まれる"
             "（排他比較ではない点に注意）。"
         )
+    notes = list(dict.fromkeys(notes))
 
     return {
         "source_credit": SOURCE_CREDIT,

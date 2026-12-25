@@ -9,9 +9,13 @@ B1実データ検証（V-02）で都道府県内交通費への適用が公表�
 """
 from __future__ import annotations
 
+from collections.abc import Collection
+
 import polars as pl
 
 from ..ingest.missing import MissingSpec
+from ..ingest.variable_list import Variable
+from ..ingest.weights import resolve_weight
 from .core import (AggregateSettings, Cell, composition, not_calculable,
                    purchase_cells, ratio_of_means, weighted_mean, weighted_share,
                    weighted_total)
@@ -32,6 +36,14 @@ ALIASES: dict[str, dict[str, str]] = {
     "exit_port": {"A1": "FS1", "B1": "FS1"},
     "entry_port": {"A1": "A2_2"},
     "stay_days_cat": {"A1": "滞在日数_c", "B1": "滞在日数_c"},
+}
+
+# 年次で変数名が変わる軸の候補列（優先順）。
+# 2024年A1では J5_1/J5_2 が別設問（次回したいこと）で WEIGHT_J3_5 が存在する。
+# 2025年以降は WEIGHT_J3_5 が無く、世帯年収・純金融資産が J5_1/J5_2 に繰り上がる。
+ALIAS_CANDIDATES: dict[str, dict[str, tuple[str, ...]]] = {
+    "household_income": {"A1": ("J6_1", "J5_1")},
+    "net_financial_assets": {"A1": ("J6_2", "J5_2")},
 }
 
 # 人ベース分析セグメント軸のカタログ定義: (軸名, 日本語ラベル, 主軸フラグ)
@@ -122,6 +134,7 @@ class DatasetContext:
 
     def __init__(self, survey: str, schema: dict):
         self.survey = survey
+        self.schema = schema
         self.imputation_note = schema.get("imputation_note")
         self.variables = {v["name"]: v for v in schema.get("variables", [])}
         self.weight_resolution = schema.get("weight_resolution", {})
@@ -132,6 +145,9 @@ class DatasetContext:
                                not_applicable=m.get("not_applicable"))
             for c in v.get("expanded_names") or [v["name"]]:
                 self._spec_by_column[c] = spec
+        self._available_weights = {
+            c for c in self._spec_by_column if c.startswith("WEIGHT")
+        }
 
     def spec(self, column: str) -> MissingSpec:
         return self._spec_by_column.get(column, MissingSpec(unknown=-98))
@@ -159,11 +175,43 @@ class DatasetContext:
         flags = []
         if res.get("needs_confirmation"):
             flags.append(f"要確認: {res.get('note', 'ウェイト未確定')}")
+        # 旧schema.jsonに非実在のウェイト列が残っている場合の防御（A1のみ）
+        if self.survey == "A1" and self._available_weights and any(
+            c not in self._available_weights for c in cols
+        ):
+            re_res = resolve_weight(
+                "A1",
+                Variable(no=None, name=base, label=self.label(base), var_type=None),
+                available_weights=self._available_weights,
+            )
+            cols = list(re_res.weight_columns)
+            if re_res.ratio_column:
+                cols.append(re_res.ratio_column)
+            flags = [f"要確認: {re_res.note}"] if re_res.needs_confirmation else []
         return cols, flags
 
-    def resolve_alias(self, name: str) -> str | None:
-        if name in self.variables:
+    def resolve_alias(
+        self,
+        name: str,
+        available_columns: Collection[str] | None = None,
+    ) -> str | None:
+        if name in self.variables and (available_columns is None or name in available_columns):
             return name
+        candidates = ALIAS_CANDIDATES.get(name, {}).get(self.survey)
+        if candidates:
+            has_weight_j3_5 = (
+                "WEIGHT_J3_5" in self.variables
+                or (available_columns is not None and "WEIGHT_J3_5" in available_columns)
+            )
+            for cand in candidates:
+                # 2024年形式（WEIGHT_J3_5あり）では J5_1/J5_2 は別設問のため誤採用しない
+                if cand in ("J5_1", "J5_2") and has_weight_j3_5:
+                    continue
+                if cand in self.variables and (
+                    available_columns is None or cand in available_columns
+                ):
+                    return cand
+            return None
         return ALIASES.get(name, {}).get(self.survey)
 
 

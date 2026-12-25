@@ -5,6 +5,7 @@ import polars as pl
 
 from ..ingest.registry import SOURCE_CREDIT, DatasetRegistry, IngestError
 from .core import AggregateSettings
+from .harmonize import resolve_period_filters, resolve_single_axis_values
 from .indicators import (ALIASES, NATIONALITY_COL, PREFECTURE_NAMES,
                          DatasetContext, compute_indicators)
 
@@ -28,6 +29,7 @@ def _needed_columns(ctx: DatasetContext, df_columns: list[str],
     cols.update(filters.keys())
     if ctx.survey == "A1":
         cols.update(["WEIGHT", "WEIGHT_H", "F_g_P", "F_g", "H1", "H2"])
+        cols.update(v for v in ctx.variables if v.startswith("WEIGHT"))
         for v in ctx.variables:
             if v.startswith("F_") and (v.endswith("_P") or v in
                                        ("F_a", "F_b", "F_c", "F_d", "F_e", "F_f")):
@@ -51,23 +53,39 @@ def _needed_columns(ctx: DatasetContext, df_columns: list[str],
     return [c for c in sorted(cols) if c in df_columns]
 
 
-def _apply_filters(df: pl.DataFrame, ctx: DatasetContext,
-                   filters: dict[str, list]) -> tuple[pl.DataFrame, list[dict]]:
+def _apply_filters(
+    df: pl.DataFrame,
+    ctx: DatasetContext,
+    filters: dict[str, list],
+    *,
+    forced_empty_axes: set[str] | None = None,
+) -> tuple[pl.DataFrame, list[dict]]:
     applied = []
+    forced_empty = forced_empty_axes or set()
     for name, values in filters.items():
+        if name in forced_empty:
+            col = ctx.resolve_alias(name) or name
+            df = df.head(0)
+            applied.append({"filter": name, "variable": col, "values": []})
+            continue
         if not values:
             continue
         col = ctx.resolve_alias(name) or name
         if col not in df.columns:
             raise AggregateError(f"フィルタ変数が存在しない: {name}")
+        resolved_values, is_empty, _ = resolve_single_axis_values(ctx, name, values)
+        if is_empty:
+            df = df.head(0)
+            applied.append({"filter": name, "variable": col, "values": values})
+            continue
         series = df[col]
         if series.dtype == pl.Null:
             mask = pl.Series([False] * df.height, dtype=pl.Boolean)
         elif series.dtype == pl.Utf8:
-            mask = series.is_in([str(v) for v in values])
+            mask = series.is_in([str(v) for v in resolved_values])
         else:
             try:
-                num_vals = [float(v) for v in values]
+                num_vals = [float(v) for v in resolved_values]
             except (TypeError, ValueError) as exc:
                 raise AggregateError(
                     f"フィルタ値が数値列 {name}（{col}）と一致しない: {values}") from exc
@@ -75,6 +93,11 @@ def _apply_filters(df: pl.DataFrame, ctx: DatasetContext,
             mask = numeric.is_in(num_vals)
         df = df.filter(mask.fill_null(False))
         applied.append({"filter": name, "variable": col, "values": values})
+    for name in sorted(forced_empty):
+        if name not in filters:
+            col = ctx.resolve_alias(name) or name
+            df = df.head(0)
+            applied.append({"filter": name, "variable": col, "values": []})
     return df, applied
 
 
@@ -97,8 +120,7 @@ def aggregate_indicators(registry: DatasetRegistry, dataset_ids: list[str],
     if not dataset_ids:
         raise AggregateError("dataset_ids が空")
 
-    groups: list[dict] = []
-    meta_datasets = []
+    prepared: list[tuple[str, dict, str, DatasetContext]] = []
     for dataset_id in dataset_ids:
         entry = registry.get(dataset_id)
         if not entry:
@@ -106,13 +128,28 @@ def aggregate_indicators(registry: DatasetRegistry, dataset_ids: list[str],
         survey = entry["identity"]["survey"]
         schema = registry.load_schema(dataset_id)
         ctx = DatasetContext(survey, schema)
+        prepared.append((dataset_id, entry, survey, ctx))
+
+    per_period_filters, per_period_forced_empty, _, _ = resolve_period_filters(
+        [p[3] for p in prepared],
+        filters,
+        period_labels=[p[0] for p in prepared],
+        ref_ctx=prepared[0][3],
+    )
+
+    groups: list[dict] = []
+    meta_datasets = []
+    for idx, (dataset_id, entry, survey, ctx) in enumerate(prepared):
+        ds_filters = per_period_filters[idx]
+        ds_forced_empty = per_period_forced_empty[idx]
         lf = registry.scan_dataset(dataset_id)
         all_columns = lf.collect_schema().names()
         needed = _needed_columns(ctx, all_columns, prefecture_no, group_by,
                                  {ctx.resolve_alias(k) or k: v
-                                  for k, v in filters.items()})
+                                  for k, v in ds_filters.items()})
         df = lf.select(needed).collect()
-        df, applied = _apply_filters(df, ctx, filters)
+        df, applied = _apply_filters(df, ctx, ds_filters,
+                                     forced_empty_axes=ds_forced_empty)
         meta_datasets.append({"dataset_id": dataset_id, "survey": survey,
                               "identity": entry["identity"], "rows_filtered": df.height,
                               "applied_filters": applied})

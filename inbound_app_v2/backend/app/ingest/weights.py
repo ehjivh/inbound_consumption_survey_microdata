@@ -11,6 +11,7 @@ B1: 変数リストに対応表がないため、手引きの集計ロジック�
 from __future__ import annotations
 
 import re
+from collections.abc import Collection
 from dataclasses import asdict, dataclass
 
 from .variable_list import Variable, VariableList
@@ -34,31 +35,88 @@ class WeightResolution:
         return asdict(self)
 
 
-def resolve_weight(survey: str, var: Variable) -> WeightResolution:
+def resolve_weight(
+    survey: str,
+    var: Variable,
+    available_weights: Collection[str] | None = None,
+) -> WeightResolution:
     if survey == "A1":
-        return _resolve_a1(var)
+        return _resolve_a1(var, available_weights=available_weights)
     if survey == "B1":
         return _resolve_b1(var)
     return WeightResolution(var.name, [], "未確定", needs_confirmation=True,
                             note="B2は第2段階（D-06）。変数リスト指定に従う")
 
 
-def _resolve_a1(var: Variable) -> WeightResolution:
+def _resolve_a1(
+    var: Variable,
+    available_weights: Collection[str] | None = None,
+) -> WeightResolution:
     name = var.name
+    avail = set(available_weights) if available_weights is not None else None
+
+    def _has(col: str) -> bool:
+        return avail is None or col in avail
+
     if name.startswith("WEIGHT"):
-        return WeightResolution(name, [name], "ウェイト自体")
+        if _has(name):
+            return WeightResolution(name, [name], "ウェイト自体")
+        return WeightResolution(
+            name, [], "未確定", needs_confirmation=True,
+            note=f"変数リストにウェイト列 {name} が存在しない")
     # F_a・F_g_P 等の費目変数も設問Fとして分類する（数字または _ が続く場合）
     m = re.match(r"^([A-G])(\d|_)", name)
     if m:
-        return WeightResolution(name, ["WEIGHT"], "A1", note="設問A〜G")
+        if _has("WEIGHT"):
+            return WeightResolution(name, ["WEIGHT"], "A1", note="設問A〜G")
+        return WeightResolution(
+            name, [], "未確定", needs_confirmation=True,
+            note="設問A〜Gのウェイト列 WEIGHT が変数リストに存在しない")
     if re.match(r"^H\d", name):
-        return WeightResolution(name, ["WEIGHT_H"], "A1", note="設問H")
+        if _has("WEIGHT_H"):
+            return WeightResolution(name, ["WEIGHT_H"], "A1", note="設問H")
+        return WeightResolution(
+            name, [], "未確定", needs_confirmation=True,
+            note="設問Hのウェイト列 WEIGHT_H が変数リストに存在しない")
     if re.match(r"^J[12](\D|$)", name):
-        return WeightResolution(name, ["WEIGHT_J1_2"], "A1", note="設問J1・J2")
-    if re.match(r"^J[3-5](\D|$)", name):
-        return WeightResolution(name, ["WEIGHT_J3_5"], "A1", note="設問J3〜J5")
-    return WeightResolution(name, ["WEIGHT"], "既定",
-                            note="設問記号を持たない派生変数。既定WEIGHT（2026-12-18確定）")
+        if _has("WEIGHT_J1_2"):
+            return WeightResolution(name, ["WEIGHT_J1_2"], "A1", note="設問J1・J2")
+        return WeightResolution(
+            name, [], "未確定", needs_confirmation=True,
+            note="設問J1・J2のウェイト列 WEIGHT_J1_2 が変数リストに存在しない")
+    if re.match(r"^J[34](\D|$)", name):
+        if avail is None:
+            return WeightResolution(name, ["WEIGHT_J3_5"], "A1", note="設問J3・J4")
+        if "WEIGHT_J3_5" in avail:
+            return WeightResolution(name, ["WEIGHT_J3_5"], "A1",
+                                    note="設問J3・J4（WEIGHT_J3_5）")
+        if "WEIGHT_J3_4" in avail:
+            return WeightResolution(name, ["WEIGHT_J3_4"], "A1",
+                                    note="設問J3・J4（WEIGHT_J3_4）")
+        return WeightResolution(
+            name, [], "未確定", needs_confirmation=True,
+            note="設問J3・J4のウェイト列（WEIGHT_J3_5 / WEIGHT_J3_4）が変数リストに存在しない")
+    if re.match(r"^J5(\D|$)", name):
+        if avail is None:
+            return WeightResolution(name, ["WEIGHT_J3_5"], "A1",
+                                    note="設問J5（2024年形式・WEIGHT_J3_5）")
+        if "WEIGHT_J3_5" in avail:
+            return WeightResolution(name, ["WEIGHT_J3_5"], "A1",
+                                    note="設問J5（2024年形式・WEIGHT_J3_5）")
+        if "WEIGHT" in avail:
+            return WeightResolution(
+                name, ["WEIGHT"], "既定",
+                note="設問J5（2025年以降の世帯年収・純金融資産等は既定WEIGHT）")
+        return WeightResolution(
+            name, [], "未確定", needs_confirmation=True,
+            note="設問J5のウェイト列（WEIGHT_J3_5 / WEIGHT）が変数リストに存在しない")
+    if _has("WEIGHT"):
+        return WeightResolution(
+            name, ["WEIGHT"], "既定",
+            note="設問記号を持たない派生変数。既定WEIGHT（2026-12-18確定）")
+    return WeightResolution(
+        name, [], "未確定", needs_confirmation=True,
+        note="既定ウェイト列 WEIGHT が変数リストに存在しない")
 
 
 def _resolve_b1(var: Variable) -> WeightResolution:
@@ -99,4 +157,11 @@ def _resolve_b1(var: Variable) -> WeightResolution:
 
 
 def resolve_all(survey: str, vlist: VariableList) -> dict[str, WeightResolution]:
-    return {v.name: resolve_weight(survey, v) for v in vlist.variables}
+    available_weights = (
+        {v.name for v in vlist.variables if v.name.startswith("WEIGHT")}
+        | {c for c in vlist.expected_columns if c.startswith("WEIGHT")}
+    )
+    return {
+        v.name: resolve_weight(survey, v, available_weights=available_weights)
+        for v in vlist.variables
+    }

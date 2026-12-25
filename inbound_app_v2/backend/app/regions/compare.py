@@ -8,6 +8,9 @@ from __future__ import annotations
 import polars as pl
 
 from ..aggregate.core import AggregateSettings, not_calculable
+from ..aggregate.harmonize import (apply_nationality_harmonization,
+                                   harmonize_nationality_frames,
+                                   resolve_period_filters)
 from ..aggregate.indicators import (PREFECTURE_NAMES, DatasetContext,
                                     compute_indicators)
 from ..aggregate.service import _needed_columns
@@ -469,7 +472,7 @@ def compare_region(registry: DatasetRegistry, dataset_ids: list[str],
     # 単一都道府県そのものの定義のみ都道府県別指標（B1第2相支出・都道府県訪問率）を算出する
     pref_no = (target["prefecture_nos"][0]
                if is_single_prefecture_definition(target) else None)
-    frames, ctx, survey, places = [], None, None, []
+    raw_items, survey, places = [], None, []
     meta = []
     imputation_notes = []
     for dataset_id in dataset_ids:
@@ -490,26 +493,41 @@ def compare_region(registry: DatasetRegistry, dataset_ids: list[str],
                 "補完済み値と実回答の区別可否は未確認であるため、"
                 "欠損率が低くても全員が実回答したとは限らない")
         places = schema.get("places") or places
+        p_label = str(entry["identity"].get("period_label") or dataset_id)
+        raw_items.append((dataset_id, p_label, entry, ds_survey, ctx))
+
+    period_ctxs = [it[4] for it in raw_items]
+    period_labels = [it[1] for it in raw_items]
+    per_filters, per_forced_empty, _, filter_notes = resolve_period_filters(
+        period_ctxs, filters, period_labels=period_labels, ref_ctx=period_ctxs[0])
+
+    period_items = []
+    from ..aggregate.service import _apply_filters, AggregateError
+    for idx, (dataset_id, p_label, entry, ds_survey, ctx) in enumerate(raw_items):
+        ds_filters = per_filters[idx]
+        ds_forced_empty = per_forced_empty[idx]
         lf = registry.scan_dataset(dataset_id)
         all_columns = lf.collect_schema().names()
         needed = set(_needed_columns(
             ctx, all_columns, pref_no, "none",
-            {ctx.resolve_alias(k) or k: v for k, v in filters.items()}))
+            {ctx.resolve_alias(k) or k: v for k, v in ds_filters.items()}))
         needed |= set(region_columns(ds_survey, target))
         if other_region:
             needed |= set(region_columns(ds_survey, other_region))
         needed |= {"FS1", "A2_2"}
         df = lf.select([c for c in sorted(needed) if c in all_columns]).collect()
-        # フィルタ適用（集計サービスと同じ別名解決）
-        from ..aggregate.service import _apply_filters, AggregateError
+        # フィルタ適用（集計サービスと同じ別名解決・ラベル対応付け）
         try:
-            df, applied = _apply_filters(df, ctx, filters)
+            df, applied = _apply_filters(
+                df, ctx, ds_filters, forced_empty_axes=ds_forced_empty)
         except AggregateError as e:
             raise RegionError(str(e)) from e
-        frames.append(df)
+        period_items.append((dataset_id, p_label, ctx, df))
         meta.append({"dataset_id": dataset_id, "survey": ds_survey,
                      "identity": entry["identity"], "rows_filtered": df.height,
                      "applied_filters": applied})
+
+    frames, ctx, harmonize_info = harmonize_nationality_frames(period_items)
     df = pl.concat(frames, how="diagonal_relaxed") if len(frames) > 1 else frames[0]
 
     target_mask = region_mask(df, survey, target)
@@ -541,15 +559,21 @@ def compare_region(registry: DatasetRegistry, dataset_ids: list[str],
     target_ind = compute_indicators(ctx, df.filter(target_mask), settings, pref_no)
     comparison_ind = compute_indicators(
         ctx, df.filter(comparison_mask), settings, pref_no)
+    apply_nationality_harmonization(target_ind, harmonize_info)
+    apply_nationality_harmonization(comparison_ind, harmonize_info)
     rows, ranking = contrast_rows(target_ind, comparison_ind, settings)
 
     notes = [METHOD_NOTES.get(survey, "")] + imputation_notes
+    if harmonize_info:
+        notes.extend(harmonize_info.get("notes") or [])
+    notes.extend(filter_notes)
     if survey == "B1" and pref_no is None:
         notes.append("B1の支出指標は都道府県単位（第2相）のため、単一都道府県そのものでない"
                      "対象地域（市区町村・スポット定義や複数県定義等）では算出不能として表示する")
     if survey == "B1" and pref_no is not None:
         notes.append("B1の支出は対象都道府県での支出であり、比較群（当該県の非訪問者等）は"
                      "当該県支出を持たないため対比は算出不能になる場合がある")
+    notes = list(dict.fromkeys(n for n in notes if n))
     return {
         "source_credit": SOURCE_CREDIT,
         "settings": settings.to_dict(),
