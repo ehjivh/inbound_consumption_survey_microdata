@@ -1,0 +1,94 @@
+# リポジトリルートへ配置するリリース用ワークフロー本体
+# 配置先想定: <repo-root>/.github/workflows/release.yml
+# 配置手順・Secrets設定は inbound_app_v2/docs/RELEASE.md を参照すること。
+
+name: Release Desktop App (Tauri v2)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release-tauri:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-latest
+            target: x86_64-pc-windows-msvc
+            tauri_args: '--target x86_64-pc-windows-msvc'
+          - platform: macos-latest
+            target: aarch64-apple-darwin
+            tauri_args: '--target aarch64-apple-darwin'
+
+    runs-on: ${{ matrix.platform }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: inbound_app_v2/frontend/package-lock.json
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Rust build artifacts
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './inbound_app_v2/src-tauri -> target'
+
+      - name: Install Python backend dependencies and PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r inbound_app_v2/backend/requirements.txt pyinstaller
+
+      - name: Build Python sidecar (PyInstaller onedir)
+        run: |
+          python inbound_app_v2/backend/build_sidecar.py --target-triple ${{ matrix.target }}
+
+      - name: Install frontend dependencies
+        working-directory: inbound_app_v2/frontend
+        run: npm ci
+
+      - name: Build Tauri v2 app and upload GitHub Release artifacts
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Tauri updater 署名用秘密鍵・パスワード（GitHub Secrets のみで管理、リポジトリへ絶対に入れない）
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # OSコード署名・公証は任意（無料配布時は未設定のまま未署名ビルドとして出力）
+        with:
+          projectPath: inbound_app_v2
+          tagName: v__VERSION__
+          releaseName: 'インバウンド消費動向調査 個票分析アプリ v__VERSION__'
+          releaseBody: |
+            観光庁『インバウンド消費動向調査』個票分析アプリ（単体アプリ版）のリリースです。
+
+            - **配布形態**: ソフトウェアのみ無料配布（個票データは同梱しません。利用者が観光庁から取得したCSV・変数リストをローカル環境で取り込んで分析します）。
+            - **出典表記**: 観光庁『インバウンド消費動向調査』個票データより算出
+            - **初回起動時の警告（未署名ビルド）**:
+              - Windows（SmartScreen）: 「詳細情報」→「実行」
+              - macOS（Gatekeeper）: 右クリック→「開く」、または「システム設定」→「プライバシーとセキュリティ」→「このまま開く」
+            - 詳しい手順・データ保存先・更新方法は `inbound_app_v2/README.md` を参照してください。
+          releaseDraft: true
+          prerelease: false
+          includeUpdaterJson: true
+          args: ${{ matrix.tauri_args }}
